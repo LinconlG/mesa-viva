@@ -20,11 +20,12 @@
 | Prova | Estado | Evidência |
 | --- | --- | --- |
 | Grid quadrado | Automatizada | `packages/domain/test/domain.test.ts` |
-| Hexagonal vertical/horizontal | Automatizada + laboratório | teste de centros finitos e seletor visual |
+| Hexagonal vertical/horizontal | Automatizada + laboratório | encaixe axial e canvas geométrico contínuo |
 | Sem grid | Automatizada | posição contínua preservada |
 | Colisão no caminho/raio | Automatizada + laboratório | cruzamento, contorno e raio do token |
-| Áudio após interação | Laboratório | botão cria `AudioContext` e tom curto |
+| Áudio após interação | Laboratório | ambiente sintetizado contínuo, volume e parada explícita |
 | Curva de voz por distância | Automatizada + laboratório | ganho linear; paredes não entram no cálculo |
+| Máscara circular de visão | Laboratório | área externa permanece realmente oculta |
 | Visão com obstáculos | Pendente | próximo incremento com PixiJS |
 | LiveKit entre redes externas | Pendente externo | requer dois clientes e portas reais |
 | Arquitetura/recursos da VM | Pendente externo | executar `uname -m`, medir CPU, memória e disco |
