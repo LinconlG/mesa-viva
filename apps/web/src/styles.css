@@ -18,3 +18,15 @@
 .legend{margin-top:18px;padding-top:14px}
 .checks li{padding:10px 0}
 .note{margin-top:20px}
+.controls{overflow:auto}
+.controls button.door-control{margin-top:-10px;background:#492c2a;border-color:#8d4f48;color:#efc4bd}
+.controls button.door-control.open{background:#3e462d;border-color:#788857;color:#d9e6b9}
+.door-status{display:block;margin-top:7px;line-height:1.4}
+.wall-piece{position:absolute;left:416px;width:8px;background:#b8534a;box-shadow:0 0 13px #b8534a77;z-index:4}
+.wall-upper{top:130px;height:140px}
+.wall-lower{top:350px;height:110px}
+.door-marker{position:absolute;left:411px;top:270px;width:18px;height:80px;padding:0;border:2px solid #d37a67;background:#743e38;box-shadow:0 0 12px #b8534a88;transform-origin:50% 0;transition:transform .25s,background .25s;z-index:4;cursor:pointer}
+.door-marker.open{transform:rotate(82deg);background:#9a8050;border-color:#dec07d;box-shadow:0 0 12px #d3ae6288}
+.visibility-layer{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none}
+.visibility-fog{fill:#050705}
+.visibility-edge{fill:none;stroke:#d9c28166;stroke-width:1;stroke-dasharray:4 5;vector-effect:non-scaling-stroke}

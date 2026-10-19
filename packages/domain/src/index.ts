@@ -36,6 +36,40 @@ function cross(a: Point,b: Point,c: Point){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*
 function segmentsIntersect(a:Point,b:Point,c:Point,d:Point){const ab1=cross(a,b,c),ab2=cross(a,b,d),cd1=cross(c,d,a),cd2=cross(c,d,b);return ab1*ab2<=0&&cd1*cd2<=0}
 function pointSegmentDistance(p:Point,s:Segment){const dx=s.b.x-s.a.x,dy=s.b.y-s.a.y;const l2=dx*dx+dy*dy;if(l2===0)return Math.hypot(p.x-s.a.x,p.y-s.a.y);const t=Math.max(0,Math.min(1,((p.x-s.a.x)*dx+(p.y-s.a.y)*dy)/l2));return Math.hypot(p.x-(s.a.x+t*dx),p.y-(s.a.y+t*dy))}
 
+export function raycastDistance(origin: Point, angle: number, obstacle: Segment, maximumDistance: number): number | null {
+  const ray = { x: Math.cos(angle), y: Math.sin(angle) };
+  const segment = { x: obstacle.b.x - obstacle.a.x, y: obstacle.b.y - obstacle.a.y };
+  const offset = { x: obstacle.a.x - origin.x, y: obstacle.a.y - origin.y };
+  const denominator = ray.x * segment.y - ray.y * segment.x;
+  if (Math.abs(denominator) < 1e-9) return null;
+  const distance = (offset.x * segment.y - offset.y * segment.x) / denominator;
+  const alongSegment = (offset.x * ray.y - offset.y * ray.x) / denominator;
+  if (distance < 0 || distance > maximumDistance || alongSegment < 0 || alongSegment > 1) return null;
+  return distance;
+}
+
+/** Visibility boundary from radial rays plus rays around every obstacle endpoint. */
+export function visibilityPolygon(origin: Point, radius: number, obstacles: readonly Segment[], samples = 180): Point[] {
+  const epsilon = 0.00001;
+  const angles: number[] = [];
+  for (let index = 0; index < samples; index++) angles.push(index / samples * Math.PI * 2);
+  for (const obstacle of obstacles) {
+    for (const endpoint of [obstacle.a, obstacle.b]) {
+      const angle = Math.atan2(endpoint.y - origin.y, endpoint.x - origin.x);
+      angles.push(angle - epsilon, angle, angle + epsilon);
+    }
+  }
+  angles.sort((a,b) => a-b);
+  return angles.map(angle => {
+    let distance = radius;
+    for (const obstacle of obstacles) {
+      const hit = raycastDistance(origin, angle, obstacle, radius);
+      if (hit !== null && hit < distance) distance = hit;
+    }
+    return { x: origin.x + Math.cos(angle) * distance, y: origin.y + Math.sin(angle) * distance };
+  });
+}
+
 /** Linear voice curve from full-volume distance to silence. Walls never enter this calculation. */
 export function attenuation(distance: number, fullVolumeDistance: number, maximumDistance: number): number {
   if (maximumDistance <= fullVolumeDistance) throw new RangeError('maximumDistance must exceed fullVolumeDistance');
