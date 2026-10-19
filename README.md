@@ -1,6 +1,6 @@
 # Mesa Viva
 
-Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação segue os marcos do plano oficial e está atualmente na **Etapa 0 — Fundação e provas técnicas**.
+Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação segue os marcos do plano oficial e está atualmente na **Etapa 1 — Campanhas, convidados e persistência**.
 
 ## Estado atual
 
@@ -11,9 +11,14 @@ Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação 
 - colisão considerando o caminho e o raio do token;
 - prova de áudio iniciada somente após interação;
 - curva de atenuação de voz por distância, sem influência de paredes;
+- visão individual, névoa opaca, paredes e porta interativa;
+- administração por senha com `scrypt` e cookie HTTP-only;
+- até duas campanhas ativas, salas abertas/fechadas e convites rotativos;
+- solicitações de entrada, aprovação, recuperação de sessão por 90 dias e revogação;
+- painel navegável da Etapa 1 com persistência local na prévia estática;
 - Compose básico com aplicação sem privilégios, Caddy, volumes, healthchecks e rotação de logs.
 
-Ainda pendem para concluir a Etapa 0: prova de visão com obstáculos em PixiJS, LiveKit entre duas redes externas e medição na VM/arquitetura alvo.
+Ainda pendem da Etapa 0 a prova LiveKit entre duas redes externas e a medição na VM alvo. A Etapa 1 seguirá com edição/arquivamento de campanhas, associação de personagens, atualização em tempo real e ensaios de reinício dos containers.
 
 ## Desenvolvimento
 
@@ -49,8 +54,8 @@ Acesse `http://localhost:8080`. O SQLite e os diretórios de arquivos/backups fi
 ## Estrutura
 
 ```text
-apps/web          interface e laboratório técnico
-apps/server       API, Socket.IO e inicialização do SQLite
+apps/web          administração de campanhas e laboratório técnico
+apps/server       API, sessões, Socket.IO e persistência SQLite
 packages/domain   grids, geometria e regras testáveis
 packages/protocol contratos de tempo real
 infra             entrada HTTP/HTTPS e futura configuração de voz

@@ -9,7 +9,7 @@
     "dev": "npm run dev --workspace=@mesa-viva/server",
     "dev:web": "npm run dev --workspace=@mesa-viva/web",
     "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspace=@mesa-viva/domain",
+    "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "start": "npm run start --workspace=@mesa-viva/server"
   },
