@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {"module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx", "noEmit": true, "paths": {"@domain/*": ["../../packages/domain/src/*"]}},
+  "include": ["src", "vite.config.ts"]
+}

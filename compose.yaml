@@ -1,0 +1,31 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_PATH: /data/mesa-viva.sqlite
+    volumes:
+      - app-data:/data
+      - app-assets:/assets
+      - app-backups:/backups
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on: {app: {condition: service_healthy}}
+    ports: ["${HTTP_PORT:-8080}:80"]
+    environment: {SITE_ADDRESS: "${SITE_ADDRESS:-http://localhost}"}
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+volumes: {app-data: {}, app-assets: {}, app-backups: {}, caddy-data: {}, caddy-config: {}}

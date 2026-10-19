@@ -1,0 +1,21 @@
+import Fastify from 'fastify';
+import fastifyStatic from '@fastify/static';
+import { Server } from 'socket.io';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDatabase } from './database.js';
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '../../../');
+const port = Number(process.env.PORT || 3000);
+const host = process.env.HOST || '0.0.0.0';
+const databasePath = process.env.DATABASE_PATH || join(root, 'data/mesa-viva.sqlite');
+const db = openDatabase(databasePath);
+const app = Fastify({ logger: true });
+await app.register(fastifyStatic, { root: join(root, 'dist'), wildcard: false });
+app.get('/api/health', async () => ({ status: 'ok', stage: 0, database: 'ready', revision: Number(db.prepare("SELECT value FROM system_state WHERE key='state_revision'").get().value) }));
+app.get('/api/foundation', async () => ({ grid: ['square', 'hex-pointy', 'hex-flat', 'none'], collision: 'swept-circle', audio: 'interaction-gated', voice: 'pending-external-proof' }));
+app.setNotFoundHandler((request, reply) => request.url.startsWith('/api/') ? reply.code(404).send({ error: 'not_found' }) : reply.sendFile('index.html'));
+const io = new Server(app.server, { serveClient: false });
+io.on('connection', socket => { socket.emit('foundationStatus', { revision: 0, stage: 0 }); socket.on('ping', (sentAt, ack) => { if (typeof sentAt === 'number' && typeof ack === 'function')
+    ack(Date.now()); }); });
+await app.listen({ port, host });
