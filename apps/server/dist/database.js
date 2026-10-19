@@ -60,10 +60,22 @@ export function openDatabase(path) {
       last_seen_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS characters (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+      participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS participants_campaign_idx ON participants(campaign_id);
+    CREATE INDEX IF NOT EXISTS characters_campaign_idx ON characters(campaign_id);
+    CREATE INDEX IF NOT EXISTS characters_participant_idx ON characters(participant_id);
     CREATE INDEX IF NOT EXISTS join_requests_campaign_status_idx ON join_requests(campaign_id, status);
     CREATE INDEX IF NOT EXISTS browser_sessions_token_idx ON browser_sessions(token_hash);
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'));`);
+    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'));
+    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'));`);
     const joinColumns = db.prepare('PRAGMA table_info(join_requests)').all();
     if (!joinColumns.some(column => column.name === 'claim_hash'))
         db.exec('ALTER TABLE join_requests ADD COLUMN claim_hash TEXT');

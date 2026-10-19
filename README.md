@@ -15,10 +15,15 @@ Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação 
 - administração por senha com `scrypt` e cookie HTTP-only;
 - até duas campanhas ativas, salas abertas/fechadas e convites rotativos;
 - solicitações de entrada, aprovação, recuperação de sessão por 90 dias e revogação;
-- painel navegável da Etapa 1 com persistência local na prévia estática;
+- personagens persistentes por campanha, criados no painel e associados na aprovação ou depois;
+- presença, solicitações e mudanças de acesso sincronizadas por Socket.IO;
+- edição, arquivamento reversível, restauração e exportação segura de campanhas;
+- página pública de convite com solicitação, acompanhamento e recuperação da sessão;
+- visão do jogador com campanha, personagens e presença;
+- painel navegável com modo demonstrável persistido em `localStorage` na prévia estática;
 - Compose básico com aplicação sem privilégios, Caddy, volumes, healthchecks e rotação de logs.
 
-Ainda pendem da Etapa 0 a prova LiveKit entre duas redes externas e a medição na VM alvo. A Etapa 1 seguirá com edição/arquivamento de campanhas, associação de personagens, atualização em tempo real e ensaios de reinício dos containers.
+A Etapa 1 está concluída localmente, incluindo recuperação após reinício e validação manual com navegadores independentes. Ainda pendem da Etapa 0 a prova LiveKit entre duas redes externas e a medição na VM alvo. O próximo marco funcional é a Etapa 2 — biblioteca, mapas e cenas.
 
 ## Desenvolvimento
 
@@ -31,7 +36,7 @@ npm run build
 npm start
 ```
 
-Acesse `http://localhost:3000`.
+Acesse `http://localhost:3000`. No primeiro acesso, o site pede a criação da senha administrativa; depois, o mestre cria campanhas e compartilha o endereço `/entrar/<convite>` com os jogadores.
 
 Para executar cliente e servidor com recarga durante desenvolvimento, use dois terminais:
 

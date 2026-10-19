@@ -1,81 +1,79 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { Server } from 'socket.io';
-import { createHmac, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, type Database } from './database.js';
 import {
   approveJoin,
   archiveCampaign,
+  assignCharacter,
   claimApprovedJoin,
   createCampaign,
+  createCharacter,
+  exportCampaign,
   listCampaigns,
+  listCharacters,
   listJoinRequests,
   listParticipants,
+  previewInvite,
   recoverSession,
+  rejectJoin,
   requestJoin,
+  restoreCampaign,
   revokeParticipant,
   rotateInvite,
   setAdminPassword,
   setRoomOpen,
+  updateCampaign,
   verifyAdminPassword
 } from './campaigns.js';
+import { attachRealtime } from './realtime.js';
+import { adminToken, ensureAdminSecret, parseCookies, validAdminToken } from './session.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '../../../');
-
-function cookies(request: FastifyRequest) {
-  return Object.fromEntries((request.headers.cookie ?? '').split(';').map(value => value.trim().split('=').map(decodeURIComponent)).filter(parts => parts.length === 2) as Array<[string, string]>);
-}
-
-function ensureAdminSecret(db: Database) {
-  const current = db.prepare("SELECT value FROM system_state WHERE key='admin_session_secret'").get() as { value: string } | undefined;
-  if (current) return current.value;
-  const value = randomBytes(32).toString('hex');
-  db.prepare("INSERT INTO system_state(key,value,updated_at) VALUES ('admin_session_secret',?,datetime('now'))").run(value);
-  return value;
-}
-
-function adminToken(secret: string) {
-  const expires = Date.now() + 1000 * 60 * 60 * 12;
-  const signature = createHmac('sha256', secret).update(String(expires)).digest('base64url');
-  return `${expires}.${signature}`;
-}
-
-function validAdminToken(secret: string, token?: string) {
-  if (!token) return false;
-  const [expires, signature] = token.split('.');
-  if (!expires || !signature || Number(expires) <= Date.now()) return false;
-  return createHmac('sha256', secret).update(expires).digest('base64url') === signature;
-}
 
 function sendError(reply: FastifyReply, error: unknown) {
   const code = error instanceof Error ? error.message : 'unknown_error';
   const statuses: Record<string, number> = {
     campaign_limit: 409, campaign_not_found: 404, invite_not_found: 404, room_closed: 409,
-    request_not_found: 404, request_unavailable: 409, participant_not_found: 404,
-    invalid_campaign_name: 400, invalid_display_name: 400, weak_password: 400
+    request_not_found: 404, request_unavailable: 409, participant_not_found: 404, participant_limit: 409,
+    character_not_found: 404, invalid_campaign_name: 400, invalid_display_name: 400,
+    invalid_character_name: 400, weak_password: 400
   };
   return reply.code(statuses[code] ?? 500).send({ error: code });
 }
 
 export async function buildApp(options: { databasePath?: string; serveStatic?: boolean } = {}) {
   const databasePath = options.databasePath ?? process.env.DATABASE_PATH ?? join(root, 'data/mesa-viva.sqlite');
-  const db = openDatabase(databasePath);
+  const db: Database = openDatabase(databasePath);
   const secret = ensureAdminSecret(db);
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
+  const hub = attachRealtime({ server: app.server, db, adminSecret: secret });
+  const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  function allowLogin(ip: string) {
+    const now = Date.now();
+    const current = loginAttempts.get(ip);
+    if (!current || current.resetAt <= now) {
+      loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60_000 });
+      return true;
+    }
+    if (current.count >= 10) return false;
+    current.count++;
+    return true;
+  }
 
   if (options.serveStatic !== false) await app.register(fastifyStatic, { root: join(root, 'dist'), wildcard: false });
 
   const requireAdmin = async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!validAdminToken(secret, cookies(request).mesa_admin)) return reply.code(401).send({ error: 'admin_required' });
+    if (!validAdminToken(secret, parseCookies(request.headers.cookie).mesa_admin)) return reply.code(401).send({ error: 'admin_required' });
   };
 
   app.get('/api/health', async () => ({ status: 'ok', stage: 1, database: 'ready', revision: Number((db.prepare("SELECT value FROM system_state WHERE key='state_revision'").get() as { value: string }).value) }));
-  app.get('/api/foundation', async () => ({ grid: ['square', 'hex-pointy', 'hex-flat', 'none'], collision: 'swept-circle', audio: 'interaction-gated', voice: 'pending-external-proof' }));
+  app.get('/api/foundation', async () => ({ grid: ['square', 'hex-pointy', 'hex-flat', 'none'], collision: 'swept-circle', audio: 'interaction-gated', voice: 'pending-external-proof', realtime: 'socket.io' }));
 
-  app.get('/api/admin/status', async request => ({ configured: Boolean(db.prepare('SELECT id FROM admin_credentials WHERE id=1').get()), authenticated: validAdminToken(secret, cookies(request).mesa_admin) }));
+  app.get('/api/admin/status', async request => ({ configured: Boolean(db.prepare('SELECT id FROM admin_credentials WHERE id=1').get()), authenticated: validAdminToken(secret, parseCookies(request.headers.cookie).mesa_admin) }));
   app.post('/api/admin/setup', async (request, reply) => {
     if (db.prepare('SELECT id FROM admin_credentials WHERE id=1').get()) return reply.code(409).send({ error: 'already_configured' });
     try {
@@ -85,7 +83,9 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
     } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/admin/login', async (request, reply) => {
+    if (!allowLogin(request.ip)) return reply.code(429).send({ error: 'too_many_attempts' });
     if (!verifyAdminPassword(db, (request.body as { password?: string } | null)?.password ?? '')) return reply.code(401).send({ error: 'invalid_password' });
+    loginAttempts.delete(request.ip);
     reply.header('set-cookie', `mesa_admin=${adminToken(secret)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
     return { ok: true };
   });
@@ -96,32 +96,110 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
 
   app.get('/api/campaigns', { preHandler: requireAdmin }, async () => ({ campaigns: listCampaigns(db) }));
   app.post('/api/campaigns', { preHandler: requireAdmin }, async (request, reply) => {
-    try { return { campaign: createCampaign(db, request.body as { name: string; summary?: string }) }; }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const campaign = createCampaign(db, request.body as { name: string; summary?: string });
+      hub.campaignsChanged();
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/campaigns/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { name?: string; summary?: string } | null;
+      const campaign = updateCampaign(db, (request.params as { id: string }).id, { name: body?.name ?? '', summary: body?.summary ?? '' });
+      hub.campaignsChanged();
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/campaigns/:id/room', { preHandler: requireAdmin }, async (request, reply) => {
-    try { return { campaign: setRoomOpen(db, (request.params as { id: string }).id, Boolean((request.body as { open?: boolean }).open)) }; }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const campaign = setRoomOpen(db, (request.params as { id: string }).id, Boolean((request.body as { open?: boolean }).open));
+      hub.accessChanged(campaign.id);
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/campaigns/:id/archive', { preHandler: requireAdmin }, async (request, reply) => {
-    try { return { campaign: archiveCampaign(db, (request.params as { id: string }).id) }; }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const campaign = archiveCampaign(db, (request.params as { id: string }).id);
+      hub.disconnectCampaign(campaign.id);
+      hub.campaignsChanged();
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/campaigns/:id/restore', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const campaign = restoreCampaign(db, (request.params as { id: string }).id);
+      hub.campaignsChanged();
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/campaigns/:id/export', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const campaignId = (request.params as { id: string }).id;
+      const exported = exportCampaign(db, campaignId);
+      const filename = String((exported.campaign as { name?: string }).name ?? 'campanha').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'campanha';
+      reply.header('content-disposition', `attachment; filename="${filename}.mesa-viva.json"`);
+      reply.header('content-type', 'application/json; charset=utf-8');
+      return exported;
+    } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/campaigns/:id/invite/rotate', { preHandler: requireAdmin }, async (request, reply) => {
-    try { return { campaign: rotateInvite(db, (request.params as { id: string }).id) }; }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const campaign = rotateInvite(db, (request.params as { id: string }).id);
+      hub.campaignsChanged();
+      return { campaign };
+    } catch (error) { return sendError(reply, error); }
   });
   app.get('/api/campaigns/:id/access', { preHandler: requireAdmin }, async request => {
-    const id = (request.params as { id: string }).id;
-    return { requests: listJoinRequests(db, id), participants: listParticipants(db, id) };
+    const campaignId = (request.params as { id: string }).id;
+    return {
+      requests: listJoinRequests(db, campaignId),
+      participants: listParticipants(db, campaignId),
+      characters: listCharacters(db, campaignId),
+      onlineParticipantIds: hub.onlineParticipantIds(campaignId)
+    };
+  });
+  app.post('/api/campaigns/:id/characters', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const campaignId = (request.params as { id: string }).id;
+      const body = request.body as { name?: string; participantId?: string | null } | null;
+      const character = createCharacter(db, campaignId, { name: body?.name ?? '', participantId: body?.participantId ?? null });
+      hub.accessChanged(campaignId);
+      return { character };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/characters/:id/assign', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { participantId?: string | null } | null;
+      const character = assignCharacter(db, (request.params as { id: string }).id, body?.participantId ?? null);
+      hub.accessChanged(character.campaignId);
+      return { character };
+    } catch (error) { return sendError(reply, error); }
+  });
+
+  app.get('/api/join/:inviteCode', async (request, reply) => {
+    try { return previewInvite(db, (request.params as { inviteCode: string }).inviteCode); }
+    catch (error) { return sendError(reply, error); }
   });
   app.post('/api/join/:inviteCode', async (request, reply) => {
-    try { return requestJoin(db, (request.params as { inviteCode: string }).inviteCode, (request.body as { displayName?: string }).displayName ?? ''); }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const join = requestJoin(db, (request.params as { inviteCode: string }).inviteCode, (request.body as { displayName?: string }).displayName ?? '');
+      hub.accessChanged(join.campaignId);
+      return join;
+    } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/join-requests/:id/approve', { preHandler: requireAdmin }, async (request, reply) => {
-    try { return approveJoin(db, (request.params as { id: string }).id, (request.body as { participantId?: string } | null)?.participantId); }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const result = approveJoin(db, (request.params as { id: string }).id, (request.body as { participantId?: string; characterId?: string; characterName?: string } | null) ?? {});
+      hub.accessChanged(result.campaignId);
+      return result;
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/join-requests/:id/reject', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const result = rejectJoin(db, (request.params as { id: string }).id);
+      hub.accessChanged(result.campaignId);
+      return { ok: true };
+    } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/join-requests/:id/claim', async (request, reply) => {
     try {
@@ -131,19 +209,22 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
     } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/participants/:id/revoke', { preHandler: requireAdmin }, async (request, reply) => {
-    try { revokeParticipant(db, (request.params as { id: string }).id); return { ok: true }; }
-    catch (error) { return sendError(reply, error); }
+    try {
+      const result = revokeParticipant(db, (request.params as { id: string }).id);
+      hub.disconnectParticipant((request.params as { id: string }).id);
+      hub.accessChanged(result.campaignId);
+      return { ok: true };
+    } catch (error) { return sendError(reply, error); }
   });
-  app.get('/api/session', async request => ({ session: recoverSession(db, cookies(request).mesa_session ?? '') }));
+  app.get('/api/session', async request => ({ session: recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '') }));
+  app.post('/api/session/logout', async (_request, reply) => {
+    reply.header('set-cookie', 'mesa_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+    return { ok: true };
+  });
 
   if (options.serveStatic !== false) app.setNotFoundHandler((request, reply) => request.url.startsWith('/api/') ? reply.code(404).send({ error: 'not_found' }) : reply.sendFile('index.html'));
 
-  const io = new Server(app.server, { serveClient: false });
-  io.on('connection', socket => {
-    socket.emit('foundationStatus', { revision: 0, stage: 1 });
-    socket.on('ping', (sentAt, acknowledge) => { if (typeof sentAt === 'number' && typeof acknowledge === 'function') acknowledge(Date.now()); });
-  });
-  app.addHook('onClose', () => { io.close(); db.close(); });
+  app.addHook('onClose', () => { hub.close(); db.close(); });
   return app;
 }
 

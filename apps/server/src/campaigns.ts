@@ -25,8 +25,62 @@ type CampaignRow = {
   pending_count: number;
 };
 
+export type ParticipantRecord = {
+  id: string;
+  displayName: string;
+  createdAt: string;
+};
+
+export type JoinRequestRecord = {
+  id: string;
+  displayName: string;
+  status: 'pending';
+  createdAt: string;
+};
+
+export type CharacterRecord = {
+  id: string;
+  campaignId: string;
+  participantId: string | null;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type CharacterRow = {
+  id: string;
+  campaign_id: string;
+  participant_id: string | null;
+  name: string;
+  created_at: string;
+  updated_at: string;
+};
+
 const now = () => new Date().toISOString();
 const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+function mapCharacter(row: CharacterRow): CharacterRecord {
+  return {
+    id: row.id,
+    campaignId: row.campaign_id,
+    participantId: row.participant_id,
+    name: row.name,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function transaction<T>(db: Database, action: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const result = action();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 function mapCampaign(row: CampaignRow): CampaignRecord {
   return {
@@ -63,6 +117,15 @@ export function createCampaign(db: Database, input: { name: string; summary?: st
   return listCampaigns(db).find(campaign => campaign.id === id)!;
 }
 
+export function updateCampaign(db: Database, campaignId: string, input: { name: string; summary?: string }): CampaignRecord {
+  const name = input.name.trim();
+  if (name.length < 3 || name.length > 80) throw new Error('invalid_campaign_name');
+  const result = db.prepare('UPDATE campaigns SET name=?,summary=?,updated_at=? WHERE id=?')
+    .run(name, input.summary?.trim().slice(0, 240) ?? '', now(), campaignId);
+  if (!result.changes) throw new Error('campaign_not_found');
+  return listCampaigns(db).find(campaign => campaign.id === campaignId)!;
+}
+
 export function setRoomOpen(db: Database, campaignId: string, open: boolean): CampaignRecord {
   const result = db.prepare('UPDATE campaigns SET room_open=?,updated_at=? WHERE id=? AND archived_at IS NULL').run(open ? 1 : 0, now(), campaignId);
   if (!result.changes) throw new Error('campaign_not_found');
@@ -76,10 +139,47 @@ export function archiveCampaign(db: Database, campaignId: string): CampaignRecor
   return listCampaigns(db).find(campaign => campaign.id === campaignId)!;
 }
 
+export function restoreCampaign(db: Database, campaignId: string): CampaignRecord {
+  const archived = db.prepare('SELECT id FROM campaigns WHERE id=? AND archived_at IS NOT NULL').get(campaignId);
+  if (!archived) throw new Error('campaign_not_found');
+  const active = db.prepare('SELECT count(*) total FROM campaigns WHERE archived_at IS NULL').get() as { total: number };
+  if (Number(active.total) >= 2) throw new Error('campaign_limit');
+  const result = db.prepare('UPDATE campaigns SET archived_at=NULL,updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now(), campaignId);
+  if (!result.changes) throw new Error('campaign_not_found');
+  return listCampaigns(db).find(campaign => campaign.id === campaignId)!;
+}
+
+export function exportCampaign(db: Database, campaignId: string) {
+  const campaign = db.prepare(`SELECT id,name,summary,invite_code inviteCode,room_open roomOpen,
+    archived_at archivedAt,created_at createdAt,updated_at updatedAt FROM campaigns WHERE id=?`).get(campaignId) as Record<string, unknown> | undefined;
+  if (!campaign) throw new Error('campaign_not_found');
+  const participants = db.prepare(`SELECT id,display_name displayName,access_revoked_at accessRevokedAt,
+    created_at createdAt,updated_at updatedAt FROM participants WHERE campaign_id=? ORDER BY created_at`).all(campaignId);
+  const characters = db.prepare(`SELECT id,participant_id participantId,name,created_at createdAt,updated_at updatedAt
+    FROM characters WHERE campaign_id=? ORDER BY name COLLATE NOCASE`).all(campaignId);
+  const joinRequests = db.prepare(`SELECT id,display_name displayName,status,participant_id participantId,
+    created_at createdAt,resolved_at resolvedAt,claimed_at claimedAt FROM join_requests WHERE campaign_id=? ORDER BY created_at`).all(campaignId);
+  return {
+    format: 'mesa-viva-campaign',
+    version: 1,
+    exportedAt: now(),
+    campaign: { ...campaign, roomOpen: Boolean(campaign.roomOpen) },
+    participants,
+    characters,
+    joinRequests
+  };
+}
+
 export function rotateInvite(db: Database, campaignId: string): CampaignRecord {
   const result = db.prepare('UPDATE campaigns SET invite_code=?,updated_at=? WHERE id=? AND archived_at IS NULL').run(randomBytes(7).toString('base64url'), now(), campaignId);
   if (!result.changes) throw new Error('campaign_not_found');
   return listCampaigns(db).find(campaign => campaign.id === campaignId)!;
+}
+
+export function previewInvite(db: Database, inviteCode: string) {
+  const campaign = db.prepare('SELECT name,room_open roomOpen FROM campaigns WHERE invite_code=? AND archived_at IS NULL').get(inviteCode) as { name: string; roomOpen: number } | undefined;
+  if (!campaign) throw new Error('invite_not_found');
+  return { campaignName: campaign.name, roomOpen: Boolean(campaign.roomOpen) };
 }
 
 export function requestJoin(db: Database, inviteCode: string, displayName: string) {
@@ -94,31 +194,81 @@ export function requestJoin(db: Database, inviteCode: string, displayName: strin
   return { ...request, claimCode };
 }
 
-export function listJoinRequests(db: Database, campaignId: string) {
+export function listJoinRequests(db: Database, campaignId: string): JoinRequestRecord[] {
   return db.prepare(`SELECT id,display_name displayName,status,created_at createdAt
-    FROM join_requests WHERE campaign_id=? AND status='pending' ORDER BY created_at`).all(campaignId);
+    FROM join_requests WHERE campaign_id=? AND status='pending' ORDER BY created_at`).all(campaignId) as unknown as JoinRequestRecord[];
 }
 
-export function listParticipants(db: Database, campaignId: string) {
-  return db.prepare(`SELECT id,display_name displayName,character_name characterName,created_at createdAt
-    FROM participants WHERE campaign_id=? AND access_revoked_at IS NULL ORDER BY created_at`).all(campaignId);
+export function listParticipants(db: Database, campaignId: string): ParticipantRecord[] {
+  return db.prepare(`SELECT id,display_name displayName,created_at createdAt
+    FROM participants WHERE campaign_id=? AND access_revoked_at IS NULL ORDER BY created_at`).all(campaignId) as unknown as ParticipantRecord[];
 }
 
-export function approveJoin(db: Database, requestId: string, existingParticipantId?: string) {
+export function listCharacters(db: Database, campaignId: string): CharacterRecord[] {
+  const rows = db.prepare(`SELECT id,campaign_id,participant_id,name,created_at,updated_at
+    FROM characters WHERE campaign_id=? ORDER BY name COLLATE NOCASE`).all(campaignId) as unknown as CharacterRow[];
+  return rows.map(mapCharacter);
+}
+
+export function createCharacter(db: Database, campaignId: string, input: { name: string; participantId?: string | null }): CharacterRecord {
+  const campaign = db.prepare('SELECT id FROM campaigns WHERE id=? AND archived_at IS NULL').get(campaignId);
+  if (!campaign) throw new Error('campaign_not_found');
+  const name = input.name.trim();
+  if (name.length < 2 || name.length > 60) throw new Error('invalid_character_name');
+  if (input.participantId) assertParticipantInCampaign(db, input.participantId, campaignId);
+  const id = randomUUID();
+  const stamp = now();
+  db.prepare(`INSERT INTO characters(id,campaign_id,participant_id,name,created_at,updated_at) VALUES (?,?,?,?,?,?)`)
+    .run(id, campaignId, input.participantId ?? null, name, stamp, stamp);
+  return mapCharacter(db.prepare('SELECT id,campaign_id,participant_id,name,created_at,updated_at FROM characters WHERE id=?').get(id) as unknown as CharacterRow);
+}
+
+export function assignCharacter(db: Database, characterId: string, participantId: string | null): CharacterRecord {
+  const character = db.prepare('SELECT id,campaign_id campaignId FROM characters WHERE id=?').get(characterId) as { id: string; campaignId: string } | undefined;
+  if (!character) throw new Error('character_not_found');
+  if (participantId) assertParticipantInCampaign(db, participantId, character.campaignId);
+  db.prepare('UPDATE characters SET participant_id=?,updated_at=? WHERE id=?').run(participantId, now(), characterId);
+  return mapCharacter(db.prepare('SELECT id,campaign_id,participant_id,name,created_at,updated_at FROM characters WHERE id=?').get(characterId) as unknown as CharacterRow);
+}
+
+function assertParticipantInCampaign(db: Database, participantId: string, campaignId: string) {
+  const participant = db.prepare('SELECT id FROM participants WHERE id=? AND campaign_id=? AND access_revoked_at IS NULL').get(participantId, campaignId);
+  if (!participant) throw new Error('participant_not_found');
+}
+
+export function approveJoin(db: Database, requestId: string, options: { participantId?: string; characterId?: string; characterName?: string } = {}) {
   const request = db.prepare(`SELECT id,campaign_id campaignId,display_name displayName FROM join_requests WHERE id=? AND status='pending'`).get(requestId) as { id: string; campaignId: string; displayName: string } | undefined;
   if (!request) throw new Error('request_not_found');
-  let participantId = existingParticipantId;
-  if (participantId) {
-    const existing = db.prepare('SELECT id FROM participants WHERE id=? AND campaign_id=? AND access_revoked_at IS NULL').get(participantId, request.campaignId);
-    if (!existing) throw new Error('participant_not_found');
-  } else {
-    participantId = randomUUID();
+  return transaction(db, () => {
+    let participantId = options.participantId;
+    if (participantId) assertParticipantInCampaign(db, participantId, request.campaignId);
+    else {
+      const active = db.prepare('SELECT count(*) total FROM participants WHERE campaign_id=? AND access_revoked_at IS NULL').get(request.campaignId) as { total: number };
+      if (Number(active.total) >= 6) throw new Error('participant_limit');
+      participantId = randomUUID();
+      const stamp = now();
+      db.prepare(`INSERT INTO participants(id,campaign_id,display_name,created_at,updated_at) VALUES (?,?,?,?,?)`).run(participantId, request.campaignId, request.displayName, stamp, stamp);
+    }
+    let characterId: string | null = null;
+    if (options.characterId) {
+      const existing = db.prepare('SELECT id FROM characters WHERE id=? AND campaign_id=?').get(options.characterId, request.campaignId);
+      if (!existing) throw new Error('character_not_found');
+      db.prepare('UPDATE characters SET participant_id=?,updated_at=? WHERE id=?').run(participantId, now(), options.characterId);
+      characterId = options.characterId;
+    } else if (options.characterName?.trim()) {
+      characterId = createCharacter(db, request.campaignId, { name: options.characterName, participantId }).id;
+    }
     const stamp = now();
-    db.prepare(`INSERT INTO participants(id,campaign_id,display_name,created_at,updated_at) VALUES (?,?,?,?,?)`).run(participantId, request.campaignId, request.displayName, stamp, stamp);
-  }
-  const stamp = now();
-  db.prepare(`UPDATE join_requests SET status='approved',participant_id=?,resolved_at=? WHERE id=?`).run(participantId, stamp, requestId);
-  return { participantId };
+    db.prepare(`UPDATE join_requests SET status='approved',participant_id=?,resolved_at=? WHERE id=?`).run(participantId, stamp, requestId);
+    return { participantId, characterId, campaignId: request.campaignId };
+  });
+}
+
+export function rejectJoin(db: Database, requestId: string) {
+  const request = db.prepare(`SELECT campaign_id campaignId FROM join_requests WHERE id=? AND status='pending'`).get(requestId) as { campaignId: string } | undefined;
+  if (!request) throw new Error('request_not_found');
+  db.prepare(`UPDATE join_requests SET status='rejected',resolved_at=? WHERE id=?`).run(now(), requestId);
+  return { campaignId: request.campaignId };
 }
 
 export function claimApprovedJoin(db: Database, requestId: string, claimCode: string) {
@@ -142,27 +292,30 @@ export function claimApprovedJoin(db: Database, requestId: string, claimCode: st
 }
 
 export function revokeParticipant(db: Database, participantId: string) {
+  const participant = db.prepare('SELECT campaign_id campaignId FROM participants WHERE id=? AND access_revoked_at IS NULL').get(participantId) as { campaignId: string } | undefined;
+  if (!participant) throw new Error('participant_not_found');
   const stamp = now();
   db.exec('BEGIN');
   try {
-    const result = db.prepare('UPDATE participants SET access_revoked_at=?,updated_at=? WHERE id=? AND access_revoked_at IS NULL').run(stamp, stamp, participantId);
-    if (!result.changes) throw new Error('participant_not_found');
+    db.prepare('UPDATE participants SET access_revoked_at=?,updated_at=? WHERE id=?').run(stamp, stamp, participantId);
     db.prepare('UPDATE browser_sessions SET revoked_at=? WHERE participant_id=? AND revoked_at IS NULL').run(stamp, participantId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
+  return { campaignId: participant.campaignId };
 }
 
 export function recoverSession(db: Database, rawToken: string) {
-  const row = db.prepare(`SELECT s.id sessionId,p.id participantId,p.display_name displayName,p.character_name characterName,
-    c.id campaignId,c.name campaignName,c.invite_code inviteCode
+  if (!rawToken) return null;
+  const row = db.prepare(`SELECT s.id sessionId,p.id participantId,p.display_name displayName,
+    c.id campaignId,c.name campaignName,c.invite_code inviteCode,c.room_open roomOpen
     FROM browser_sessions s JOIN participants p ON p.id=s.participant_id JOIN campaigns c ON c.id=p.campaign_id
-    WHERE s.token_hash=? AND s.revoked_at IS NULL AND p.access_revoked_at IS NULL AND s.expires_at > ?`).get(tokenHash(rawToken), now()) as { sessionId: string; participantId: string; displayName: string; characterName: string | null; campaignId: string; campaignName: string; inviteCode: string } | undefined;
+    WHERE s.token_hash=? AND s.revoked_at IS NULL AND p.access_revoked_at IS NULL AND c.archived_at IS NULL AND s.expires_at > ?`).get(tokenHash(rawToken), now()) as { sessionId: string; participantId: string; displayName: string; campaignId: string; campaignName: string; inviteCode: string; roomOpen: number } | undefined;
   if (!row) return null;
   db.prepare('UPDATE browser_sessions SET last_seen_at=? WHERE id=?').run(now(), row.sessionId);
-  return row;
+  return { ...row, roomOpen: Boolean(row.roomOpen), characters: listCharacters(db, row.campaignId).filter(character => character.participantId === row.participantId) };
 }
 
 export function setAdminPassword(db: Database, password: string) {
