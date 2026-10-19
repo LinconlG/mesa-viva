@@ -7,7 +7,7 @@ const round = (value: number, step: number) => Math.round(value / step) * step;
 /** Snap visual proof for all supported layouts. Hex math is axial and returns pixel centers. */
 export function snapPoint(point: Point, grid: GridKind, size: number): Point {
   if (grid === 'none') return point;
-  if (grid === 'square') return { x: round(point.x, size), y: round(point.y, size) };
+  if (grid === 'square') return { x: Math.floor(point.x / size) * size + size / 2, y: Math.floor(point.y / size) * size + size / 2 };
   const radius = size / Math.sqrt(3);
   if (grid === 'hex-pointy') {
     const q = (Math.sqrt(3) / 3 * point.x - point.y / 3) / radius;

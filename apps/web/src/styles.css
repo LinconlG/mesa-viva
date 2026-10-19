@@ -6,12 +6,15 @@
 .grid-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none}
 .chamber{z-index:1}
 .wall{z-index:4}
-.vision-mask{position:absolute;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,rgba(223,208,155,.09) 0 53%,rgba(9,11,9,.25) 68%,rgba(9,11,9,.88) 94%);box-shadow:0 0 0 3000px rgba(7,9,7,.94);transform:translate(-50%,-50%);pointer-events:none;z-index:5}
+.vision-mask{position:absolute;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,rgba(223,208,155,.09) 0 58%,rgba(5,7,5,.62) 80%,#050705 100%);box-shadow:0 0 0 3000px #050705;transform:translate(-50%,-50%);pointer-events:none;z-index:5}
 .vision-mask:after{content:'';position:absolute;inset:12px;border:1px dashed #d9c28155;border-radius:50%}
 .token{z-index:7}
 .collision,.coordinates{z-index:8}
 .coordinates{color:#c8c8bfcc}
 .volume-control{margin-top:14px!important}
+.controls button.voice-test{margin-top:12px;background:#2d3d43;border-color:#54717b;color:#c7e3e8}
+.controls button.voice-test.enabled{background:#3e3030;border-color:#85574f;color:#edc4bd}
+.controls button.voice-test+button{margin-top:8px}
 .legend{margin-top:18px;padding-top:14px}
 .checks li{padding:10px 0}
 .note{margin-top:20px}

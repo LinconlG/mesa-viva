@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { attenuation, collidesWithWall, snapPoint } from '../src/index';
 
 describe('grid snapping',()=>{
-  it('snaps square cells',()=>expect(snapPoint({x:74,y:110},'square',48)).toEqual({x:96,y:96}));
+  it('snaps to square cell centers rather than vertices',()=>expect(snapPoint({x:74,y:110},'square',48)).toEqual({x:72,y:120}));
   it.each(['hex-pointy','hex-flat'] as const)('snaps %s to finite centers',(grid)=>{const p=snapPoint({x:121,y:177},grid,48);expect(Number.isFinite(p.x)&&Number.isFinite(p.y)).toBe(true)});
   it('keeps continuous movement without grid',()=>expect(snapPoint({x:74.5,y:110.25},'none',48)).toEqual({x:74.5,y:110.25}));
 });

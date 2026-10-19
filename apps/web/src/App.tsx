@@ -62,18 +62,23 @@ type AudioEngine = { context: AudioContext; nodes: AudioScheduledSourceNode[]; m
 export function App() {
   const board = useRef<HTMLDivElement>(null);
   const audio = useRef<AudioEngine | null>(null);
+  const voiceTimer = useRef<number | null>(null);
+  const voiceGain = useRef(.6);
   const [grid, setGrid] = useState<GridKind>('square');
-  const [position, setPosition] = useState<Point>({ x: 250, y: 290 });
+  const [position, setPosition] = useState<Point>({ x: 264, y: 312 });
   const [distance, setDistance] = useState(9);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [voiceTestEnabled, setVoiceTestEnabled] = useState(false);
   const [audioVolume, setAudioVolume] = useState(35);
   const [collision, setCollision] = useState(false);
   const [health, setHealth] = useState<'carregando'|'ok'|'offline'>('carregando');
   const gain = useMemo(() => attenuation(distance, 3, 18), [distance]);
 
   useEffect(() => { fetch('/api/health').then(r => r.ok ? setHealth('ok') : setHealth('offline')).catch(() => setHealth('offline')); }, []);
+  useEffect(() => { voiceGain.current = gain; }, [gain]);
+  useEffect(() => { setPosition(current => snapPoint(current, grid, 48)); }, [grid]);
   useEffect(() => { if (audio.current) audio.current.master.gain.setTargetAtTime(audioVolume / 100, audio.current.context.currentTime, .08); }, [audioVolume]);
-  useEffect(() => () => { audio.current?.nodes.forEach(node => node.stop()); void audio.current?.context.close(); }, []);
+  useEffect(() => () => { audio.current?.nodes.forEach(node => node.stop()); void audio.current?.context.close(); if (voiceTimer.current) window.clearInterval(voiceTimer.current); window.speechSynthesis?.cancel(); }, []);
 
   function move(event: React.PointerEvent<HTMLButtonElement>) {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -119,11 +124,42 @@ export function App() {
     setAudioEnabled(true);
   }
 
+  function speakVoiceSample(sampleGain = voiceGain.current) {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    if (sampleGain <= 0) return;
+    const sample = new SpeechSynthesisUtterance('Teste de voz do outro jogador. Você consegue me ouvir?');
+    sample.lang = 'pt-BR';
+    sample.rate = .92;
+    sample.pitch = .86;
+    sample.volume = Math.max(.01, Math.min(1, sampleGain));
+    window.speechSynthesis.speak(sample);
+  }
+
+  function toggleVoiceTest() {
+    if (voiceTimer.current) {
+      window.clearInterval(voiceTimer.current);
+      voiceTimer.current = null;
+      window.speechSynthesis.cancel();
+      setVoiceTestEnabled(false);
+      return;
+    }
+    speakVoiceSample();
+    voiceTimer.current = window.setInterval(() => speakVoiceSample(), 3600);
+    setVoiceTestEnabled(true);
+  }
+
+  function changeDistance(value: number) {
+    setDistance(value);
+    voiceGain.current = attenuation(value, 3, 18);
+    if (voiceTestEnabled) speakVoiceSample(voiceGain.current);
+  }
+
   return <main className="shell">
     <header><div className="brand"><span>MV</span><div><strong>Mesa Viva</strong><small>Etapa 0 · Fundação</small></div></div><div className={`health ${health}`}><i /> API {health}</div></header>
     <section className="intro"><div><p className="eyebrow">Prova técnica 01</p><h1>Grid, colisão e áudio<br/><em>antes da aventura.</em></h1><p>Este laboratório exercita os riscos técnicos definidos no plano. Ele ainda não é a mesa completa.</p></div><div className="milestone"><span>Marco atual</span><strong>01 / 10</strong><div><i /></div><small>Fundação em andamento</small></div></section>
     <section className="workspace">
-      <aside className="controls"><p className="eyebrow">Configuração da cena</p><h2>Ruínas de referência</h2><label>Layout do grid<select value={grid} onChange={e => setGrid(e.target.value as GridKind)}>{gridOptions.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label><label>Distância entre vozes <b>{distance} m</b><input type="range" min="0" max="24" value={distance} onChange={e=>setDistance(Number(e.target.value))}/></label><div className="meter"><span style={{width:`${gain*100}%`}} /></div><small>Ganho calculado: {Math.round(gain*100)}%</small><button className={audioEnabled?'enabled':''} onClick={toggleAudio}>{audioEnabled?'■ Parar ambiente':'▶ Ativar ambiente'}</button><label className="volume-control">Volume do ambiente <b>{audioVolume}%</b><input type="range" min="0" max="100" value={audioVolume} onChange={e=>setAudioVolume(Number(e.target.value))}/></label><div className="legend"><span><i className="gold"/> Token arrastável</span><span><i className="red"/> Parede com colisão</span><span><i className="mist"/> Área atualmente visível</span></div></aside>
+      <aside className="controls"><p className="eyebrow">Configuração da cena</p><h2>Ruínas de referência</h2><label>Layout do grid<select value={grid} onChange={e => setGrid(e.target.value as GridKind)}>{gridOptions.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label><label>Distância entre vozes <b>{distance} m</b><input type="range" min="0" max="24" value={distance} onChange={e=>changeDistance(Number(e.target.value))}/></label><div className="meter"><span style={{width:`${gain*100}%`}} /></div><small>Voz recebida: {gain > 0 ? `${Math.round(gain*100)}%` : 'fora de alcance'}</small><button className={`voice-test ${voiceTestEnabled?'enabled':''}`} onClick={toggleVoiceTest}>{voiceTestEnabled?'■ Parar teste de voz':'▶ Testar voz por distância'}</button><button className={audioEnabled?'enabled':''} onClick={toggleAudio}>{audioEnabled?'■ Parar ambiente':'▶ Ativar ambiente'}</button><label className="volume-control">Volume do ambiente <b>{audioVolume}%</b><input type="range" min="0" max="100" value={audioVolume} onChange={e=>setAudioVolume(Number(e.target.value))}/></label><div className="legend"><span><i className="gold"/> Token arrastável</span><span><i className="red"/> Parede com colisão</span><span><i className="mist"/> Área atualmente visível</span></div></aside>
       <div className="board" ref={board}><div className="chamber one"/><div className="chamber two"/><GridCanvas kind={grid}/><div className="wall"/><div className="vision-mask" style={{left:position.x,top:position.y}}/><button className="token" style={{left:position.x,top:position.y}} onPointerDown={move} aria-label="Mover token">LY</button><div className={`collision ${collision?'show':''}`}>Caminho bloqueado</div><div className="coordinates">x {Math.round(position.x)} · y {Math.round(position.y)}</div></div>
       <aside className="checks"><p className="eyebrow">Critérios da etapa</p><ul><li className="done"><i/> Monorepo e versões fixadas</li><li className="done"><i/> Quatro modos de grid</li><li className="done"><i/> Colisão por caminho e raio</li><li className="done"><i/> Áudio contínuo após interação</li><li className="done"><i/> Máscara inicial de visão</li><li><i/> Visão com obstáculos</li><li><i/> Voz entre redes externas</li><li><i/> Métricas na VM alvo</li></ul><div className="note"><strong>Próxima prova</strong><span>Campo de visão obstruído por paredes em PixiJS e teste externo do LiveKit.</span></div></aside>
     </section>
