@@ -51,16 +51,19 @@ export function raycastDistance(origin: Point, angle: number, obstacle: Segment,
 /** Visibility boundary from radial rays plus rays around every obstacle endpoint. */
 export function visibilityPolygon(origin: Point, radius: number, obstacles: readonly Segment[], samples = 180): Point[] {
   const epsilon = 0.00001;
+  const fullTurn = Math.PI * 2;
+  const normalizeAngle = (angle: number) => (angle % fullTurn + fullTurn) % fullTurn;
   const angles: number[] = [];
-  for (let index = 0; index < samples; index++) angles.push(index / samples * Math.PI * 2);
+  for (let index = 0; index < samples; index++) angles.push(index / samples * fullTurn);
   for (const obstacle of obstacles) {
     for (const endpoint of [obstacle.a, obstacle.b]) {
       const angle = Math.atan2(endpoint.y - origin.y, endpoint.x - origin.x);
-      angles.push(angle - epsilon, angle, angle + epsilon);
+      angles.push(normalizeAngle(angle - epsilon), normalizeAngle(angle), normalizeAngle(angle + epsilon));
     }
   }
   angles.sort((a,b) => a-b);
-  return angles.map(angle => {
+  const orderedAngles = angles.filter((angle,index) => index === 0 || Math.abs(angle - angles[index-1]!) > 1e-8);
+  return orderedAngles.map(angle => {
     let distance = radius;
     for (const obstacle of obstacles) {
       const hit = raycastDistance(origin, angle, obstacle, radius);

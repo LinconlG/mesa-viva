@@ -27,7 +27,7 @@
 | Curva de voz por distância | Automatizada + laboratório | ganho linear; paredes não entram no cálculo |
 | Áudio de teste da distância | Laboratório | fala repetida recebe o ganho calculado pelo alcance |
 | Máscara circular de visão | Laboratório | área externa permanece realmente oculta |
-| Visão com obstáculos | Automatizada + laboratório | polígono radial recortado no primeiro obstáculo |
+| Visão com obstáculos | Automatizada + laboratório | polígono radial recortado no primeiro obstáculo, com ângulos normalizados e sem auto-interseção |
 | Porta e colisão | Automatizada + laboratório | porta fechada bloqueia; aberta remove o segmento |
 | LiveKit entre redes externas | Pendente externo | requer dois clientes e portas reais |
 | Arquitetura/recursos da VM | Pendente externo | executar `uname -m`, medir CPU, memória e disco |
