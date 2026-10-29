@@ -1,0 +1,10 @@
+.voice-panel { display: grid; gap: 14px; min-width: 0; }
+.voice-panel p { margin: 0; }
+.voice-panel label { display: grid; gap: 7px; }
+.voice-panel select { width: 100%; min-width: 0; }
+.voice-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.voice-live { color: #bde4a6; font-weight: 700; }
+.voice-ptt { touch-action: none; user-select: none; min-height: 52px; }
+.voice-ptt:active { background: #415c35; }
+.voice-people { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.voice-people li { border: 1px solid #6d7257; border-radius: 6px; padding: 6px 10px; }

@@ -1,0 +1,108 @@
+/* Shared disclosure headers: master tools, player panels and character sheets. */
+#root details {
+  --collapse-title-size: 18.4px;
+}
+
+#root details > summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid #816e48;
+  border-left: 4px solid #c9a765;
+  border-radius: 7px;
+  background: #30392b;
+  color: #f5dfae;
+  font-family: inherit;
+  font-size: var(--collapse-title-size);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: .015em;
+  overflow-wrap: anywhere;
+  list-style: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+#root details > summary::-webkit-details-marker {
+  display: none;
+}
+
+#root details > summary::marker {
+  content: '';
+}
+
+#root details > summary::before {
+  content: '';
+  display: block;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  background: #ebc77e;
+  clip-path: polygon(15% 0, 100% 50%, 15% 100%);
+  transform: rotate(0deg);
+  transition: transform 120ms ease;
+}
+
+#root details[open] > summary {
+  margin-bottom: 14px;
+  border-color: #b69a61;
+  background: #35412e;
+  box-shadow: inset 0 -2px 0 #c9a765;
+}
+
+#root details[open] > summary::before {
+  content: '';
+  transform: rotate(90deg);
+}
+
+#root details > summary:hover {
+  background: #414b33;
+  border-color: #e1c17c;
+}
+
+#root details > summary:focus-visible {
+  outline: 3px solid #f0cf85;
+  outline-offset: 3px;
+}
+
+#root details > summary > strong {
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+}
+
+#root .guest-dice,
+#root .guest-chat,
+#root .guest-sounds,
+#root .sound-playlists,
+#root .sound-scene-settings {
+  --collapse-title-size: 20.7px;
+}
+
+#root .guest-combat {
+  --collapse-title-size: 23px;
+}
+
+#root .sound-import {
+  --collapse-title-size: 19.55px;
+}
+
+@media (max-width: 600px) {
+  #root details > summary {
+    gap: 10px;
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #root details > summary,
+  #root details > summary::before {
+    transition: none;
+  }
+}

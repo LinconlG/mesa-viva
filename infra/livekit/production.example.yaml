@@ -1,0 +1,17 @@
+# Linux host-network Compose, NOT this PC's local development service.
+# Copy to production.yaml (ignored by Git/Docker build) and edit keys.
+port: 7880
+bind_addresses: [127.0.0.1]
+rtc:
+  use_external_ip: true
+  enable_loopback_candidate: false
+  tcp_port: 7881
+  udp_port: 7882
+keys:
+  SUBSTITUA_API_KEY: SUBSTITUA_API_SECRET
+logging:
+  level: warn
+room:
+  empty_timeout: 60
+  departure_timeout: 20
+# No TURN in this base configuration. External-network validation is required.

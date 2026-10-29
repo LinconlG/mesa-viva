@@ -1,5 +1,12 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Database } from './database.js';
+import type { CharacterSheet } from '@mesa-viva/protocol';
+import { deriveSheet } from '@mesa-viva/domain';
+import { normalizeAutomation } from './sheetAutomation.js';
+import { normalizeAttacks, normalizeSpellRoll } from './sheetCombat.js';
+import { listObstacles } from './obstacles.js';
+import { readVision } from './vision.js';
+import { readLighting } from './lighting.js';
 
 export type CampaignRecord = {
   id: string;
@@ -39,6 +46,9 @@ export type JoinRequestRecord = {
 };
 
 export type CharacterRecord = {
+  kind: 'character' | 'familiar' | 'summon';
+  parentCharacterId: string | null;
+  portraitAssetId: string | null;
   id: string;
   campaignId: string;
   participantId: string | null;
@@ -48,6 +58,9 @@ export type CharacterRecord = {
 };
 
 type CharacterRow = {
+  character_kind: CharacterRecord['kind'];
+  parent_character_id: string | null;
+  portrait_asset_id: string | null;
   id: string;
   campaign_id: string;
   participant_id: string | null;
@@ -64,6 +77,9 @@ function mapCharacter(row: CharacterRow): CharacterRecord {
     id: row.id,
     campaignId: row.campaign_id,
     participantId: row.participant_id,
+    kind: row.character_kind ?? 'character',
+    parentCharacterId: row.parent_character_id ?? null,
+    portraitAssetId: row.portrait_asset_id ?? null,
     name: row.name,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -155,18 +171,50 @@ export function exportCampaign(db: Database, campaignId: string) {
   if (!campaign) throw new Error('campaign_not_found');
   const participants = db.prepare(`SELECT id,display_name displayName,access_revoked_at accessRevokedAt,
     created_at createdAt,updated_at updatedAt FROM participants WHERE campaign_id=? ORDER BY created_at`).all(campaignId);
-  const characters = db.prepare(`SELECT id,participant_id participantId,name,created_at createdAt,updated_at updatedAt
-    FROM characters WHERE campaign_id=? ORDER BY name COLLATE NOCASE`).all(campaignId);
+  const characters = db.prepare(`SELECT id,participant_id participantId,name,character_kind kind,parent_character_id parentCharacterId,portrait_asset_id portraitAssetId,npc_template_id sourceTemplateId,sheet_json sheetJson,created_at createdAt,updated_at updatedAt
+    FROM characters WHERE campaign_id=? ORDER BY name COLLATE NOCASE`).all(campaignId) as Array<Record<string, unknown>>;
   const joinRequests = db.prepare(`SELECT id,display_name displayName,status,participant_id participantId,
     created_at createdAt,resolved_at resolvedAt,claimed_at claimedAt FROM join_requests WHERE campaign_id=? ORDER BY created_at`).all(campaignId);
+  const npcTemplates = db.prepare('SELECT id,name,sheet_json sheetJson,created_at createdAt,updated_at updatedAt FROM npc_templates WHERE campaign_id=? ORDER BY name COLLATE NOCASE').all(campaignId) as Array<Record<string, unknown>>;
+  const scenes = db.prepare(`SELECT id,name,status,grid_kind gridKind,grid_size gridSize,
+    meters_per_cell metersPerCell,snap_enabled snapEnabled,image_name imageName,layers_json layersJson,created_at createdAt,updated_at updatedAt
+    FROM scenes WHERE campaign_id=? ORDER BY status='active' DESC,created_at`).all(campaignId) as Record<string, unknown>[];
   return {
     format: 'mesa-viva-campaign',
     version: 1,
     exportedAt: now(),
     campaign: { ...campaign, roomOpen: Boolean(campaign.roomOpen) },
     participants,
-    characters,
-    joinRequests
+    npcTemplates: npcTemplates.map(template => {
+      const { sheetJson, ...summary } = template;
+      let sheet: unknown = defaultCharacterSheet;
+      try { sheet = normalizeCharacterSheet(JSON.parse(String(sheetJson))); } catch { /* use defaults */ }
+      return { ...summary, sheet };
+    }),
+    characters: characters.map(character => {
+      const { sheetJson, ...summary } = character;
+      let sheet: unknown = defaultCharacterSheet;
+      try { sheet = normalizeCharacterSheet(JSON.parse(String(sheetJson))); } catch { /* use defaults */ }
+      return { ...summary, sheet };
+    }),
+    joinRequests,
+    diceRolls: (db.prepare('SELECT roll_json roll FROM dice_rolls WHERE campaign_id=? ORDER BY rowid').all(campaignId) as { roll: string }[]).map(row => JSON.parse(row.roll) as unknown),
+    combat: (db.prepare('SELECT sc.state_json state FROM scene_combat sc JOIN scenes s ON s.id=sc.scene_id WHERE s.campaign_id=?').all(campaignId) as { state: string }[]).map(row => JSON.parse(row.state) as unknown),
+    combatCommands: db.prepare('SELECT cc.scene_id sceneId,cc.command_id commandId,cc.request_json request,cc.created_at createdAt FROM combat_commands cc JOIN scenes s ON s.id=cc.scene_id WHERE s.campaign_id=? ORDER BY cc.created_at').all(campaignId),
+    movementCommands: db.prepare('SELECT m.* FROM token_move_commands m JOIN scenes s ON s.id=m.scene_id WHERE s.campaign_id=? ORDER BY m.rowid').all(campaignId),
+    tableAreas: (db.prepare('SELECT a.areas_json areas FROM scene_table_areas a JOIN scenes s ON s.id=a.scene_id WHERE s.campaign_id=?').all(campaignId) as { areas: string }[]).flatMap(row => JSON.parse(row.areas) as unknown[]),
+    notebook: db.prepare("SELECT * FROM notebook_entries WHERE campaign_id=? AND (kind='journal' OR owner_key='admin')").all(campaignId),
+    soundAssets: db.prepare('SELECT * FROM sound_assets WHERE campaign_id=? ORDER BY created_at').all(campaignId).map(row => { const { file, ...metadata } = row; return { ...metadata, fileBase64: Buffer.from(file as Uint8Array).toString('base64') }; }),
+    soundState: db.prepare('SELECT state_json state FROM sound_state WHERE campaign_id=?').get(campaignId),
+    soundPlaylists: (db.prepare('SELECT playlist_json playlist FROM sound_playlists WHERE campaign_id=?').all(campaignId) as { playlist: string }[]).map(row => JSON.parse(row.playlist) as unknown),
+    sceneSounds: db.prepare('SELECT a.* FROM scene_sound_settings a JOIN scenes s ON s.id=a.scene_id WHERE s.campaign_id=?').all(campaignId),
+    voiceSettings: db.prepare('SELECT settings_json settings FROM voice_settings WHERE campaign_id=?').get(campaignId),
+    combatVitals: db.prepare('SELECT * FROM combat_vitals WHERE campaign_id=?').all(campaignId),
+    vitalsHistory: db.prepare('SELECT h.* FROM combat_vitals_history h JOIN combat_vitals v ON v.entity_key=h.entity_key WHERE v.campaign_id=? ORDER BY h.rowid').all(campaignId),
+    scenes: scenes.map(scene => {
+      const { layersJson, ...summary } = scene;
+      return { ...summary, snapEnabled: Boolean(scene.snapEnabled), layers: JSON.parse(String(layersJson)) as unknown, obstacles: listObstacles(db, String(scene.id)), vision: readVision(db, String(scene.id)), lighting: readLighting(db, String(scene.id)) };
+    })
   };
 }
 
@@ -205,22 +253,27 @@ export function listParticipants(db: Database, campaignId: string): ParticipantR
 }
 
 export function listCharacters(db: Database, campaignId: string): CharacterRecord[] {
-  const rows = db.prepare(`SELECT id,campaign_id,participant_id,name,created_at,updated_at
+  const rows = db.prepare(`SELECT id,campaign_id,participant_id,name,character_kind,parent_character_id,portrait_asset_id,created_at,updated_at
     FROM characters WHERE campaign_id=? ORDER BY name COLLATE NOCASE`).all(campaignId) as unknown as CharacterRow[];
   return rows.map(mapCharacter);
 }
 
-export function createCharacter(db: Database, campaignId: string, input: { name: string; participantId?: string | null }): CharacterRecord {
+export function createCharacter(db: Database, campaignId: string, input: { name: string; participantId?: string | null; kind?: CharacterRecord['kind']; parentCharacterId?: string | null }): CharacterRecord {
   const campaign = db.prepare('SELECT id FROM campaigns WHERE id=? AND archived_at IS NULL').get(campaignId);
   if (!campaign) throw new Error('campaign_not_found');
   const name = input.name.trim();
   if (name.length < 2 || name.length > 60) throw new Error('invalid_character_name');
-  if (input.participantId) assertParticipantInCampaign(db, input.participantId, campaignId);
+  const kind = input.kind ?? 'character';
+  if (!['character', 'familiar', 'summon'].includes(kind)) throw new Error('invalid_character_kind');
+  const parent = kind !== 'character' ? db.prepare("SELECT id,participant_id participantId FROM characters WHERE id=? AND campaign_id=? AND character_kind='character'").get(input.parentCharacterId ?? '', campaignId) as { id: string; participantId: string | null } | undefined : undefined;
+  if (kind !== 'character' && !parent) throw new Error('invalid_companion_parent');
+  const participantId = input.participantId === undefined ? parent?.participantId ?? null : input.participantId;
+  if (participantId) assertParticipantInCampaign(db, participantId, campaignId);
   const id = randomUUID();
   const stamp = now();
-  db.prepare(`INSERT INTO characters(id,campaign_id,participant_id,name,created_at,updated_at) VALUES (?,?,?,?,?,?)`)
-    .run(id, campaignId, input.participantId ?? null, name, stamp, stamp);
-  return mapCharacter(db.prepare('SELECT id,campaign_id,participant_id,name,created_at,updated_at FROM characters WHERE id=?').get(id) as unknown as CharacterRow);
+  db.prepare(`INSERT INTO characters(id,campaign_id,participant_id,name,character_kind,parent_character_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run(id, campaignId, participantId, name, kind, parent?.id ?? null, stamp, stamp);
+  return mapCharacter(db.prepare('SELECT * FROM characters WHERE id=?').get(id) as unknown as CharacterRow);
 }
 
 export function assignCharacter(db: Database, characterId: string, participantId: string | null): CharacterRecord {
@@ -228,7 +281,104 @@ export function assignCharacter(db: Database, characterId: string, participantId
   if (!character) throw new Error('character_not_found');
   if (participantId) assertParticipantInCampaign(db, participantId, character.campaignId);
   db.prepare('UPDATE characters SET participant_id=?,updated_at=? WHERE id=?').run(participantId, now(), characterId);
-  return mapCharacter(db.prepare('SELECT id,campaign_id,participant_id,name,created_at,updated_at FROM characters WHERE id=?').get(characterId) as unknown as CharacterRow);
+  return mapCharacter(db.prepare('SELECT * FROM characters WHERE id=?').get(characterId) as unknown as CharacterRow);
+}
+
+const defaultAbilities = { strength: 10, dexterity: 10, constitution: 10, intelligence: 10, wisdom: 10, charisma: 10 };
+const abilityKeys = Object.keys(defaultAbilities) as Array<keyof typeof defaultAbilities>;
+const skillKeys = ['acrobatics', 'animalHandling', 'arcana', 'athletics', 'deception', 'history', 'insight', 'intimidation', 'investigation', 'medicine', 'nature', 'perception', 'performance', 'persuasion', 'religion', 'sleightOfHand', 'stealth', 'survival'] as const;
+const defaultSavingThrows = Object.fromEntries(abilityKeys.map(key => [key, false])) as CharacterSheet['savingThrowProficiencies'];
+const defaultSkills = Object.fromEntries(skillKeys.map(key => [key, 0])) as CharacterSheet['skillProficiencies'];
+export const defaultCharacterSheet: CharacterSheet = {
+  combatAttacks: [],
+  inventory: [], resources: [],
+  age: '', height: '', weight: '', eyes: '', skin: '', hair: '', attackRows: Array.from({ length: 3 }, () => ({ name: '', bonus: '', damageType: '' })),
+  allies: '', organizationSymbol: '', treasure: '', additionalFeatures: '',
+  playerName: '', species: '', background: '', className: '', subclass: '', alignment: '', level: 1, experience: 0, inspiration: false, proficiencyBonus: 2,
+  abilities: defaultAbilities, savingThrowProficiencies: defaultSavingThrows, skillProficiencies: defaultSkills,
+  armorClass: 10, initiative: 0, speed: { walking: 9, flying: 0, swimming: 0, climbing: 0, burrowing: 0 },
+  hitPoints: { current: 1, maximum: 1, temporary: 0 }, hitDice: { die: 'd8', total: 1, remaining: 1 }, deathSaves: { successes: 0, failures: 0 }, exhaustion: 0,
+  passivePerception: 10, passiveInvestigation: 10, passiveInsight: 10, defensesAndConditions: '', proficienciesAndLanguages: '', attacks: '', features: '',
+  equipment: '', currency: { copper: 0, silver: 0, electrum: 0, gold: 0, platinum: 0 }, personalityTraits: '', ideals: '', bonds: '', flaws: '', appearance: '', backstory: '', alliesAndTreasure: '', notes: '',
+  spellcasting: { automaticBonuses: true, activeLevels: [], spells: [], className: '', ability: '', saveDC: 10, attackBonus: 0, preparationNotes: '', slots: Array.from({ length: 9 }, (_, index) => ({ level: index + 1, maximum: 0, expended: 0 })), levels: Array.from({ length: 10 }, (_, level) => ({ level, spells: '' })) }
+};
+
+const text = (value: unknown, maximum = 10000) => typeof value === 'string' ? value.slice(0, maximum) : '';
+const number = (value: unknown, fallback: number, minimum: number, maximum: number) => Number.isFinite(Number(value)) ? Math.max(minimum, Math.min(maximum, Number(value))) : fallback;
+export function normalizeCharacterSheet(value: unknown): CharacterSheet {
+  const sheet = value && typeof value === 'object' ? value as Partial<CharacterSheet> & Record<string, unknown> : {};
+  const abilities = sheet.abilities && typeof sheet.abilities === 'object' ? sheet.abilities : defaultAbilities;
+  const hitPoints = sheet.hitPoints && typeof sheet.hitPoints === 'object' ? sheet.hitPoints : defaultCharacterSheet.hitPoints;
+  const speed = sheet.speed && typeof sheet.speed === 'object' ? sheet.speed : { ...defaultCharacterSheet.speed, walking: number(sheet.speed, 9, 0, 999) };
+  const hitDice = sheet.hitDice && typeof sheet.hitDice === 'object' ? sheet.hitDice : defaultCharacterSheet.hitDice;
+  const deathSaves = sheet.deathSaves && typeof sheet.deathSaves === 'object' ? sheet.deathSaves : defaultCharacterSheet.deathSaves;
+  const currency = sheet.currency && typeof sheet.currency === 'object' ? sheet.currency : defaultCharacterSheet.currency;
+  const saves = sheet.savingThrowProficiencies && typeof sheet.savingThrowProficiencies === 'object' ? sheet.savingThrowProficiencies : defaultSavingThrows;
+  const skills = sheet.skillProficiencies && typeof sheet.skillProficiencies === 'object' ? sheet.skillProficiencies : defaultSkills;
+  const spellcasting = sheet.spellcasting && typeof sheet.spellcasting === 'object' ? sheet.spellcasting : defaultCharacterSheet.spellcasting;
+  return deriveSheet({
+    automation: normalizeAutomation(sheet.automation ?? (!Object.keys(sheet).length ? { armor: 'unarmored' } : undefined)),
+    playerName: text(sheet.playerName, 80), species: text(sheet.species, 80), background: text(sheet.background, 80), className: text(sheet.className, 80), subclass: text(sheet.subclass, 80), alignment: text(sheet.alignment, 80),
+    inventory: (Array.isArray(sheet.inventory) ? sheet.inventory : []).filter(item => item && typeof item === 'object').slice(0, 200).map(item => ({
+      id: text(item.id, 80) || randomUUID(), name: text(item.name, 120), quantity: Math.round(number(item.quantity, 1, 0, 99999)),
+      equipped: Boolean(item.equipped), attuned: Boolean(item.attuned), notes: text(item.notes, 3000)
+    })),
+    resources: (Array.isArray(sheet.resources) ? sheet.resources : []).filter(item => item && typeof item === 'object').slice(0, 100).map(item => {
+      const maximum = Math.round(number(item.maximum, 1, 0, 99999));
+      return { id: text(item.id, 80) || randomUUID(), name: text(item.name, 120), maximum, current: Math.round(number(item.current, maximum, 0, maximum)), recovery: item.recovery === 'short-rest' || item.recovery === 'long-rest' ? item.recovery : 'manual', notes: text(item.notes, 3000) };
+    }),
+    age: text(sheet.age, 80), height: text(sheet.height, 80), weight: text(sheet.weight, 80), eyes: text(sheet.eyes, 80), skin: text(sheet.skin, 80), hair: text(sheet.hair, 80),
+    attackRows: Array.from({ length: 3 }, (_, index) => { const row = Array.isArray(sheet.attackRows) ? sheet.attackRows[index] : undefined; return { name: text(row?.name, 120), bonus: text(row?.bonus, 80), damageType: text(row?.damageType, 120) }; }),
+    combatAttacks: normalizeAttacks(sheet.combatAttacks),
+    allies: text(sheet.allies), organizationSymbol: text(sheet.organizationSymbol), treasure: text(sheet.treasure), additionalFeatures: text(sheet.additionalFeatures),
+    level: Math.round(number(sheet.level, 1, 1, 20)), experience: Math.round(number(sheet.experience, 0, 0, 99_999_999)), inspiration: Boolean(sheet.inspiration), proficiencyBonus: Math.round(number(sheet.proficiencyBonus, 2, 0, 20)),
+    abilities: {
+      strength: Math.round(number(abilities.strength, 10, 1, 30)), dexterity: Math.round(number(abilities.dexterity, 10, 1, 30)),
+      constitution: Math.round(number(abilities.constitution, 10, 1, 30)), intelligence: Math.round(number(abilities.intelligence, 10, 1, 30)),
+      wisdom: Math.round(number(abilities.wisdom, 10, 1, 30)), charisma: Math.round(number(abilities.charisma, 10, 1, 30))
+    },
+    savingThrowProficiencies: Object.fromEntries(abilityKeys.map(key => [key, Boolean(saves[key])])) as CharacterSheet['savingThrowProficiencies'],
+    skillProficiencies: Object.fromEntries(skillKeys.map(key => [key, Math.round(number(skills[key], 0, 0, 2)) as 0 | 1 | 2])) as CharacterSheet['skillProficiencies'],
+    armorClass: Math.round(number(sheet.armorClass, 10, 0, 99)), initiative: number(sheet.initiative, 0, -99, 99),
+    speed: { walking: number(speed.walking, 9, 0, 999), flying: number(speed.flying, 0, 0, 999), swimming: number(speed.swimming, 0, 0, 999), climbing: number(speed.climbing, 0, 0, 999), burrowing: number(speed.burrowing, 0, 0, 999) },
+    hitPoints: { current: Math.round(number(hitPoints.current, 1, -9999, 99999)), maximum: Math.round(number(hitPoints.maximum, 1, 1, 99999)), temporary: Math.round(number(hitPoints.temporary, 0, 0, 99999)) },
+    hitDice: { die: text(hitDice.die, 8) || 'd8', total: Math.round(number(hitDice.total, 1, 0, 99)), remaining: Math.round(number(hitDice.remaining, 1, 0, 99)) },
+    deathSaves: { successes: Math.round(number(deathSaves.successes, 0, 0, 3)), failures: Math.round(number(deathSaves.failures, 0, 0, 3)) }, exhaustion: Math.round(number(sheet.exhaustion, 0, 0, 6)),
+    passivePerception: Math.round(number(sheet.passivePerception, 10, 0, 99)), passiveInvestigation: Math.round(number(sheet.passiveInvestigation, 10, 0, 99)), passiveInsight: Math.round(number(sheet.passiveInsight, 10, 0, 99)),
+    defensesAndConditions: text(sheet.defensesAndConditions), proficienciesAndLanguages: text(sheet.proficienciesAndLanguages), attacks: text(sheet.attacks), features: text(sheet.features), equipment: text(sheet.equipment),
+    currency: { copper: Math.round(number(currency.copper, 0, 0, 99_999_999)), silver: Math.round(number(currency.silver, 0, 0, 99_999_999)), electrum: Math.round(number(currency.electrum, 0, 0, 99_999_999)), gold: Math.round(number(currency.gold, 0, 0, 99_999_999)), platinum: Math.round(number(currency.platinum, 0, 0, 99_999_999)) },
+    personalityTraits: text(sheet.personalityTraits), ideals: text(sheet.ideals), bonds: text(sheet.bonds), flaws: text(sheet.flaws), appearance: text(sheet.appearance), backstory: text(sheet.backstory), alliesAndTreasure: text(sheet.alliesAndTreasure), notes: text(sheet.notes),
+    spellcasting: {
+      automaticBonuses: spellcasting.automaticBonuses === true,
+      activeLevels: [...new Set((Array.isArray(spellcasting.activeLevels) ? spellcasting.activeLevels : []).filter(level => Number.isInteger(level) && level >= 0 && level <= 9))],
+      spells: (Array.isArray(spellcasting.spells) ? spellcasting.spells : []).filter(spell => spell && typeof spell === 'object').slice(0, 200).map(spell => ({
+        id: text(spell.id, 80) || randomUUID(), level: Math.round(number(spell.level, 0, 0, 9)), name: text(spell.name, 120), school: text(spell.school, 80),
+        castingTime: text(spell.castingTime, 200), range: text(spell.range, 200), duration: text(spell.duration, 200),
+        components: { verbal: Boolean(spell.components?.verbal), somatic: Boolean(spell.components?.somatic), material: Boolean(spell.components?.material), materials: text(spell.components?.materials, 1000) },
+        ritual: Boolean(spell.ritual), concentration: Boolean(spell.concentration), prepared: Boolean(spell.prepared), description: text(spell.description), higherLevels: text(spell.higherLevels), roll: normalizeSpellRoll(spell.roll)
+      })),
+      className: text(spellcasting.className, 80), ability: abilityKeys.includes(spellcasting.ability as keyof typeof defaultAbilities) ? spellcasting.ability as CharacterSheet['spellcasting']['ability'] : '',
+      saveDC: Math.round(number(spellcasting.saveDC, 10, 0, 99)), attackBonus: number(spellcasting.attackBonus, 0, -99, 99), preparationNotes: text(spellcasting.preparationNotes ?? sheet.spells),
+      slots: Array.from({ length: 9 }, (_, index) => { const level = index + 1; const source = Array.isArray(spellcasting.slots) ? spellcasting.slots.find(slot => slot?.level === level) : undefined; return { level, maximum: Math.round(number(source?.maximum, 0, 0, 99)), expended: Math.round(number(source?.expended, 0, 0, Math.round(number(source?.maximum, 0, 0, 99)))) }; }),
+      levels: Array.from({ length: 10 }, (_, level) => ({ level, spells: text(Array.isArray(spellcasting.levels) ? spellcasting.levels.find(item => item?.level === level)?.spells : '') }))
+    }
+  });
+}
+
+export function getCharacterSheet(db: Database, characterId: string) {
+  const row = db.prepare('SELECT id,campaign_id campaignId,participant_id participantId,name,sheet_json sheetJson,created_at createdAt,updated_at updatedAt FROM characters WHERE id=?').get(characterId) as { id: string; campaignId: string; participantId: string | null; name: string; sheetJson: string; createdAt: string; updatedAt: string } | undefined;
+  if (!row) throw new Error('character_not_found');
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(row.sheetJson); } catch { /* use defaults */ }
+  const character = mapCharacter(db.prepare('SELECT * FROM characters WHERE id=?').get(characterId) as unknown as CharacterRow);
+  return { character, sheet: normalizeCharacterSheet(parsed) };
+}
+
+export function updateCharacterSheet(db: Database, characterId: string, value: unknown) {
+  const sheet = normalizeCharacterSheet(value);
+  const result = db.prepare('UPDATE characters SET sheet_json=?,updated_at=? WHERE id=?').run(JSON.stringify(sheet), now(), characterId);
+  if (!result.changes) throw new Error('character_not_found');
+  return getCharacterSheet(db, characterId);
 }
 
 function assertParticipantInCampaign(db: Database, participantId: string, campaignId: string) {

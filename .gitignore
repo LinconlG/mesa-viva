@@ -5,3 +5,7 @@ data/*.sqlite*
 .env
 .env.*
 !.env.example
+infra/livekit/production.yaml
+infra/livekit/lan.yaml
+lan-root.crt
+.lan-cert-*/

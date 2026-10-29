@@ -11,7 +11,12 @@
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "start": "npm run start --workspace=@mesa-viva/server"
+    "start": "npm run start --workspace=@mesa-viva/server",
+    "lan:configure": "node scripts/lan.mjs configure",
+    "lan:up": "node scripts/lan.mjs up",
+    "lan:down": "node scripts/lan.mjs down",
+    "lan:status": "node scripts/lan.mjs status",
+    "lan:certificate": "node scripts/lan.mjs certificate"
   },
   "devDependencies": {
     "@types/node": "26.6.5",

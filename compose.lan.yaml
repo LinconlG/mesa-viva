@@ -1,0 +1,96 @@
+# Standalone Linux LAN mode. Run npm run lan:configure first.
+# Reuses ./data: never run alongside npm start against that same database.
+name: mesa-viva-lan
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  app:
+    image: mesa-viva:lan
+    build: .
+    network_mode: host
+    init: true
+    user: "${LAN_UID:?Execute lan:configure}:${LAN_GID:?Execute lan:configure}"
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_PROFILE: lan
+      HOST: 127.0.0.1
+      PORT: "3100"
+      DATABASE_PATH: /data/mesa-viva.sqlite
+      COOKIE_SECURE: "true"
+      TRUST_PROXY_LOOPBACK: "true"
+      LAN_IP: ${LAN_IP:?Execute lan:configure}
+      LIVEKIT_URL: wss://${LAN_IP:?Execute lan:configure}:8444
+      LIVEKIT_INTERNAL_URL: http://127.0.0.1:17880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Execute lan:configure}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Execute lan:configure}
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        bind: {create_host_path: false}
+    read_only: true
+    tmpfs: [/tmp:size=64m,mode=1777]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  voice:
+    image: livekit/livekit-server:v1.13.10
+    network_mode: host
+    user: "${LAN_UID:?Execute lan:configure}:${LAN_GID:?Execute lan:configure}"
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - type: bind
+        source: ./infra/livekit/lan.yaml
+        target: /etc/livekit.yaml
+        read_only: true
+        bind: {create_host_path: false}
+    read_only: true
+    tmpfs: [/tmp:size=64m,mode=1777]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    stop_grace_period: 3m
+    logging: *logging
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      app: {condition: service_healthy}
+      voice: {condition: service_started}
+    environment:
+      LAN_IP: ${LAN_IP:?Execute lan:configure}
+    volumes:
+      - ./infra/Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      - lan-caddy-data:/data
+      - lan-caddy-config:/config
+    read_only: true
+    tmpfs: [/tmp:size=32m,mode=1777]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    logging: *logging
+
+volumes:
+  lan-caddy-data: {}
+  lan-caddy-config: {}

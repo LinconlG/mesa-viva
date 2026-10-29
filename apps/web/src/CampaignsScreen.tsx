@@ -7,15 +7,19 @@ import type {
   ClientToServerEvents,
   JoinRequestSummary,
   ParticipantSummary,
+  SceneSummary,
   ServerToClientEvents
 } from '@mesa-viva/protocol';
 import { api, errorMessage } from './api';
+import { CharacterSheetDialog } from './CharacterSheetDialog';
+import { NpcTemplatesPanel } from './NpcTemplatesPanel';
 
 type AdminSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 type ApproveOptions = { participantId?: string | undefined; characterId?: string | undefined; characterName?: string | undefined };
 type ConnectionStatus = 'live' | 'connecting' | 'offline' | 'demo';
 
 const DEMO_KEY = 'mesa-viva-demo-v2';
+const DEFAULT_SCENE_LAYERS = { background: { visible: true, locked: false }, objects: { visible: true, locked: false }, grid: { visible: true, locked: false }, tokens: { visible: true, locked: false }, effects: { visible: true, locked: false }, lighting: { visible: true, locked: false }, privateMarks: { visible: true, locked: false } };
 
 function emptyAccess(campaignId = ''): AccessSnapshot {
   return { campaignId, requests: [], participants: [], characters: [], onlineParticipantIds: [] };
@@ -208,17 +212,21 @@ function CharacterPanel(props: {
   characters: CharacterSummary[];
   participants: ParticipantSummary[];
   busy: boolean;
-  onCreate: (name: string) => Promise<boolean> | boolean;
+  demo: boolean;
+  onCreate: (name: string, options?: { kind: NonNullable<CharacterSummary['kind']>; parentCharacterId: string | null }) => Promise<boolean> | boolean;
   onAssign: (characterId: string, participantId: string | null) => void;
 }) {
   const [name, setName] = useState('');
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<CharacterSummary | null>(null);
+  const [kind, setKind] = useState<NonNullable<CharacterSummary['kind']>>('character');
+  const [parentCharacterId, setParentCharacterId] = useState('');
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (name.trim().length < 2) return;
+    if (name.trim().length < 2 || (kind !== 'character' && !parentCharacterId)) return;
     setSaving(true);
-    const created = await props.onCreate(name.trim());
+    const created = await props.onCreate(name.trim(), { kind, parentCharacterId: kind === 'character' ? null : parentCharacterId });
     setSaving(false);
     if (created) setName('');
   }
@@ -227,14 +235,17 @@ function CharacterPanel(props: {
     <div className="section-heading"><div><p className="eyebrow">Fichas em preparação</p><h3>Personagens</h3></div><span>{props.characters.length}</span></div>
     <form className="character-create" onSubmit={submit}>
       <input value={name} onChange={event => setName(event.target.value)} placeholder="Nome do novo personagem" maxLength={60}/>
-      <button disabled={saving || props.busy || name.trim().length < 2}>{saving ? 'Salvando...' : 'Adicionar'}</button>
+      <select aria-label="Tipo de personagem" value={kind} onChange={event => setKind(event.target.value as NonNullable<CharacterSummary['kind']>)}><option value="character">Personagem</option><option value="familiar">Familiar</option><option value="summon">Invocação</option></select>
+      {kind !== 'character' && <select aria-label="Personagem vinculado" value={parentCharacterId} onChange={event => setParentCharacterId(event.target.value)}><option value="">Personagem principal</option>{props.characters.filter(character => !character.kind || character.kind === 'character').map(character => <option key={character.id} value={character.id}>{character.name}</option>)}</select>}
+      <button disabled={saving || props.busy || name.trim().length < 2 || (kind !== 'character' && !parentCharacterId)}>{saving ? 'Salvando...' : 'Adicionar'}</button>
     </form>
     <div className="character-list">
       {props.characters.length === 0 ? <div className="empty-state"><span>✦</span><p>Crie o primeiro personagem da campanha</p></div> : props.characters.map(character => {
         const owner = props.participants.find(participant => participant.id === character.participantId);
         return <article key={character.id}>
           <div className="character-mark">✦</div>
-          <strong>{character.name}</strong>
+          <strong>{character.name}{character.kind && character.kind !== 'character' && <small className="character-kind-label">{character.kind === 'familiar' ? 'Familiar' : 'Invocação'} de {props.characters.find(item => item.id === character.parentCharacterId)?.name ?? 'personagem'}</small>}</strong>
+          <button className="character-sheet-button" disabled={props.busy} onClick={() => setEditing(character)}>Abrir ficha</button>
           <select aria-label={`Jogador de ${character.name}`} value={character.participantId ?? ''} disabled={props.busy} onChange={event => props.onAssign(character.id, event.target.value || null)}>
             <option value="">Sem jogador</option>
             {props.participants.map(participant => <option key={participant.id} value={participant.id}>{participant.displayName}</option>)}
@@ -243,6 +254,67 @@ function CharacterPanel(props: {
         </article>;
       })}
     </div>
+    {editing && props.characters.some(character => character.id === editing.id) && <CharacterSheetDialog key={editing.id} character={editing} demo={props.demo} onClose={() => setEditing(null)}/>}
+  </section>;
+}
+
+function ScenesPanel({ campaignId, demo, disabled, notify }: { campaignId: string; demo: boolean; disabled: boolean; notify: (message: string) => void }) {
+  const [scenes, setScenes] = useState<SceneSummary[]>([]);
+  const [name, setName] = useState('');
+  const [gridKind, setGridKind] = useState<SceneSummary['gridKind']>('square');
+
+  useEffect(() => {
+    if (demo) {
+      try { setScenes(JSON.parse(localStorage.getItem(`mesa-viva-scenes-${campaignId}`) ?? '[]') as SceneSummary[]); } catch { setScenes([]); }
+      return;
+    }
+    let active = true;
+    api<{ scenes: SceneSummary[] }>(`/api/campaigns/${campaignId}/scenes`).then(result => { if (active) setScenes(result.scenes); }).catch(error => notify(errorMessage(error)));
+    return () => { active = false; };
+  }, [campaignId, demo]);
+
+  function persist(next: SceneSummary[]) {
+    setScenes(next);
+    if (demo) localStorage.setItem(`mesa-viva-scenes-${campaignId}`, JSON.stringify(next));
+  }
+
+  async function create(event: React.FormEvent) {
+    event.preventDefault();
+    if (name.trim().length < 2) return;
+    if (demo) {
+      const stamp = new Date().toISOString();
+      persist([...scenes, { id: crypto.randomUUID(), campaignId, name: name.trim(), status: 'prepared', gridKind, gridSize: 48, gridOffsetX: 0, gridOffsetY: 0, gridColor: '#d8c484', gridOpacity: 0.48, gridThickness: 1, imageWidth: 1000, imageHeight: 700, metersPerCell: 1.5, snapEnabled: true, imageName: null, imageAssetId: null, layers: DEFAULT_SCENE_LAYERS, tokens: [], createdAt: stamp, updatedAt: stamp }]);
+    } else {
+      try { const result = await api<{ scene: SceneSummary }>(`/api/campaigns/${campaignId}/scenes`, { method: 'POST', body: JSON.stringify({ name: name.trim(), gridKind }) }); persist([...scenes, result.scene]); }
+      catch (error) { notify(errorMessage(error)); return; }
+    }
+    setName(''); notify('Cena criada em preparação');
+  }
+
+  async function activate(scene: SceneSummary) {
+    if (demo) { persist(scenes.map(item => ({ ...item, status: item.id === scene.id ? 'active' : 'prepared' }))); notify('Cena ativada para a sala'); return; }
+    try { const result = await api<{ scene: SceneSummary }>(`/api/scenes/${scene.id}/activate`, { method: 'POST' }); persist(scenes.map(item => ({ ...item, status: item.id === result.scene.id ? 'active' : 'prepared' }))); notify('Cena ativada para a sala'); }
+    catch (error) { notify(errorMessage(error)); }
+  }
+
+  async function remove(scene: SceneSummary) {
+    if (scene.status === 'active') { notify('Ative outra cena antes de excluir a cena em exibição'); return; }
+    if (!window.confirm(`Excluir a cena “${scene.name}” e todos os tokens posicionados nela?`)) return;
+    if (demo) { persist(scenes.filter(item => item.id !== scene.id)); notify('Cena excluída'); return; }
+    try {
+      await api(`/api/scenes/${scene.id}`, { method: 'DELETE' });
+      persist(scenes.filter(item => item.id !== scene.id));
+      notify('Cena excluída');
+    } catch (error) { notify(errorMessage(error)); }
+  }
+
+  return <section className="scenes-panel">
+    <div className="section-heading"><div><p className="eyebrow">Etapa 2 · preparação</p><h3>Cenas e grid</h3></div><span>{scenes.length}</span></div>
+    <form className="scene-create" onSubmit={create}><input value={name} onChange={event => setName(event.target.value)} placeholder="Nome da nova cena" maxLength={80}/><select value={gridKind} onChange={event => setGridKind(event.target.value as SceneSummary['gridKind'])}><option value="square">Quadrado</option><option value="hex-pointy">Hex vertical</option><option value="hex-flat">Hex horizontal</option><option value="none">Sem grid</option></select><button disabled={disabled || name.trim().length < 2}>Criar cena</button></form>
+    <div className="scene-list">{scenes.length === 0 ? <div className="empty-state"><span>▧</span><p>Crie uma cena para preparar o mapa</p></div> : scenes.map(scene => <article key={scene.id} className={scene.status === 'active' ? 'active' : ''}>
+      <div className="scene-card-summary"><span className="scene-card-mark">{scene.imageName ? '▧' : '◇'}</span><div><span>{scene.status === 'active' ? 'EM EXIBIÇÃO' : 'PREPARADA'}</span><strong>{scene.name}</strong><small>{scene.imageName ?? 'Sem imagem de mapa'} · {scene.gridKind === 'none' ? 'sem grid' : scene.gridKind}</small></div></div>
+      <div className="scene-actions"><button onClick={() => window.location.assign(`/cenas/${scene.id}`)}>Abrir e editar</button><button className="activate" disabled={disabled || scene.status === 'active'} onClick={() => void activate(scene)}>{scene.status === 'active' ? 'Em exibição' : 'Ativar na sala'}</button><button className="delete" disabled={disabled || scene.status === 'active'} title={scene.status === 'active' ? 'Ative outra cena antes de excluir esta' : `Excluir ${scene.name}`} onClick={() => void remove(scene)}>Excluir</button></div>
+    </article>)}</div>
   </section>;
 }
 
@@ -584,16 +656,16 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
     }, 'Acesso revogado');
   }
 
-  async function createCharacter(characterName: string) {
+  async function createCharacter(characterName: string, options?: { kind: NonNullable<CharacterSummary['kind']>; parentCharacterId: string | null }) {
     if (!selected) return false;
     if (demo) {
       const createdAt = new Date().toISOString();
-      updateDemo(selected.id, snapshot => ({ ...snapshot, characters: [...snapshot.characters, { id: crypto.randomUUID(), campaignId: selected.id, participantId: null, name: characterName, createdAt, updatedAt: createdAt }] }));
+      updateDemo(selected.id, snapshot => ({ ...snapshot, characters: [...snapshot.characters, { id: crypto.randomUUID(), campaignId: selected.id, participantId: snapshot.characters.find(character => character.id === options?.parentCharacterId)?.participantId ?? null, kind: options?.kind ?? 'character', parentCharacterId: options?.parentCharacterId ?? null, name: characterName, createdAt, updatedAt: createdAt }] }));
       setToast('Personagem criado');
       return true;
     }
     try {
-      await api(`/api/campaigns/${selected.id}/characters`, { method: 'POST', body: JSON.stringify({ name: characterName }) });
+      await api(`/api/campaigns/${selected.id}/characters`, { method: 'POST', body: JSON.stringify({ name: characterName, ...options }) });
       await refreshAccess();
       setToast('Personagem criado');
       return true;
@@ -668,7 +740,9 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
           </section>
         </div>
 
-        <CharacterPanel characters={access.characters} participants={access.participants} busy={busy || Boolean(selected.archivedAt)} onCreate={createCharacter} onAssign={assignCharacter}/>
+        <CharacterPanel characters={access.characters} participants={access.participants} busy={busy || Boolean(selected.archivedAt)} demo={demo} onCreate={createCharacter} onAssign={assignCharacter}/>
+        <ScenesPanel campaignId={selected.id} demo={demo} disabled={busy || Boolean(selected.archivedAt)} notify={setToast}/>
+        <NpcTemplatesPanel key={selected.id} campaignId={selected.id} demo={demo} disabled={busy || Boolean(selected.archivedAt)} notify={setToast}/>
       </main> : <main className="campaign-detail"><div className="empty-state tall"><span>◇</span><p>{loading ? 'Carregando campanhas...' : 'Crie a primeira campanha para começar'}</p></div></main>}
     </section>
 

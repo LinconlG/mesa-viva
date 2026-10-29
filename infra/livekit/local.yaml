@@ -1,0 +1,21 @@
+# Desenvolvimento neste PC. Nunca publicar estas credenciais de exemplo na internet.
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  node_ip: 127.0.0.1
+  use_external_ip: false
+  enable_loopback_candidate: true
+  ips:
+    includes:
+      - 127.0.0.1/32
+  # ICE/TCP abre em todas as interfaces; no PC local usamos só ICE/UDP loopback.
+  tcp_port: 0
+  udp_port: 7882
+keys:
+  devkey: secret
+logging:
+  level: info
+room:
+  empty_timeout: 60
+  departure_timeout: 20

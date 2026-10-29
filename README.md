@@ -1,6 +1,10 @@
 # Mesa Viva
 
-Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação segue os marcos do plano oficial e está atualmente na **Etapa 1 — Campanhas, convidados e persistência**.
+Mesa virtual 2D autohospedada para jogar D&D 5e com amigos. Etapas funcionais de cena, ficha, combate, chat, áudio e voz implementadas; preparação da **Etapa 9 — Operação e sessão piloto** iniciada. Há validações manuais e itens operacionais pendentes: não é uma declaração de produção concluída.
+
+Instalação futura: [guia de servidor](docs/servidor-producao.md). O pacote de produção é separado do uso local com `npm start`.
+
+Para jogar só neste PC, mantenha `npm start`. Para aparelhos na mesma rede, veja o [modo LAN com HTTPS local](docs/rede-local.md): `lan:configure`, `lan:up` e instalação da CA nos navegadores. Ele preserva a pasta `data`; pare o backend nativo antes de usar a LAN.
 
 ## Estado atual
 
@@ -18,12 +22,17 @@ Mesa virtual 2D autohospedada para jogar D&D 5.5e com amigos. A implementação 
 - personagens persistentes por campanha, criados no painel e associados na aprovação ou depois;
 - presença, solicitações e mudanças de acesso sincronizadas por Socket.IO;
 - edição, arquivamento reversível, restauração e exportação segura de campanhas;
+- cenas persistentes em preparação ou ativas, com configuração de grid, escala e encaixe;
+- editor de cena em página própria, com upload de mapa, tela cheia, ferramentas laterais e navegador inferior de cenas;
+- jogadores recebem somente a cena ativa, atualizada em tempo real sem expor cenas em preparação;
+- câmera independente por usuário com arraste, zoom no cursor, reenquadramento e persistência local;
+- camadas da cena com visibilidade e bloqueio persistentes;
 - página pública de convite com solicitação, acompanhamento e recuperação da sessão;
 - visão do jogador com campanha, personagens e presença;
 - painel navegável com modo demonstrável persistido em `localStorage` na prévia estática;
 - Compose básico com aplicação sem privilégios, Caddy, volumes, healthchecks e rotação de logs.
 
-A Etapa 1 está concluída localmente, incluindo recuperação após reinício e validação manual com navegadores independentes. Ainda pendem da Etapa 0 a prova LiveKit entre duas redes externas e a medição na VM alvo. O próximo marco funcional é a Etapa 2 — biblioteca, mapas e cenas.
+A Etapa 1 está concluída. A Etapa 2 começou pelo gerenciamento persistente de cenas preparadas/ativas e suas configurações de grid. Biblioteca de imagens, mapa, câmera e tokens continuam nos próximos incrementos. Ainda pendem da Etapa 0 a prova LiveKit entre duas redes externas e a medição na VM alvo.
 
 ## Desenvolvimento
 

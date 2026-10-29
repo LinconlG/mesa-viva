@@ -1,6 +1,22 @@
 {
-  "name":"@mesa-viva/server","version":"0.1.0","private":true,"type":"module",
-  "scripts":{"dev":"tsx watch src/index.ts","build":"tsc -p tsconfig.json","start":"node dist/index.js","typecheck":"tsc --noEmit","test":"vitest run"},
-  "dependencies":{"@fastify/static":"10.1.6","fastify":"5.12.7","socket.io":"4.8.4"},
-  "devDependencies":{"socket.io-client":"4.8.4"}
+  "name": "@mesa-viva/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/static": "10.1.6",
+    "fastify": "5.12.7",
+    "livekit-server-sdk": "2.19.1",
+    "socket.io": "4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "4.8.4"
+  }
 }

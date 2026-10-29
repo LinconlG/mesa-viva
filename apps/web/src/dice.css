@@ -1,0 +1,23 @@
+.dice-panel{display:grid;gap:12px;color:var(--text,#e9e7dc);font-size:16px;min-width:0}.dice-panel form,.dice-panel fieldset{display:grid;gap:12px}.dice-panel fieldset{border:0;padding:0;margin:0;min-width:0}.dice-panel label{display:grid;gap:6px;font-size:16px}.dice-panel input,.dice-panel select{width:100%;min-width:0;box-sizing:border-box;padding:10px;background:#111410;border:1px solid #41473e;border-radius:6px;color:#e9e7dc;font-size:16px}.dice-panel button{font-size:16px;padding:9px;cursor:pointer;background:#282e25;color:#e9e7dc;border:1px solid #525c49;border-radius:6px}.dice-panel button:disabled{opacity:.55;cursor:default}.dice-shortcuts{display:flex;flex-wrap:wrap;gap:6px}.dice-panel .dice-help{margin:0;color:#b8c0af;font-size:15px;line-height:1.5}.dice-panel h3{margin:8px 0 0;font-size:20px}.dice-history{list-style:none;padding:0;margin:0;display:grid;gap:10px;max-height:420px;overflow:auto}.dice-history li{padding:12px;background:#171c15;border:1px solid #394132;border-radius:8px;overflow-wrap:anywhere}.dice-history li>div:first-child{display:grid;gap:4px}.dice-history small,.dice-history time{font-size:14px;color:#afb7a6}.dice-history p{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0}.dice-history b{font-size:26px;color:#e4c582}.dice-breakdown{font-size:15px;line-height:1.5;margin-bottom:8px}.guest-dice{padding:16px 0;flex-shrink:0}.guest-dice>summary{font-size:20px;cursor:pointer;padding:10px 0}.guest-dice .dice-panel{padding:12px;max-height:65vh;overflow:auto;background:#111710;border:1px solid #394132;border-radius:8px}
+.dice-quantities{display:grid;gap:8px}.dice-quantity{display:grid;grid-template-columns:minmax(42px,1fr) 36px minmax(55px,70px) 36px;align-items:center;gap:6px}.dice-quantity input{text-align:center}.dice-quantity button{padding:8px 0}.dice-quantity strong{font-size:17px}
+.sheet-roll-picker { display: grid; gap: 12px; min-width: 0; }
+.sheet-roll-picker output { color: #f0d49b; padding: 10px; border: 1px solid #687950; border-radius: 5px; background: #26301f; overflow-wrap: anywhere; }
+.sheet-roll-picker .sheet-check { display: flex; align-items: center; gap: 8px; }
+.sheet-roll-picker .sheet-check input { width: auto; }
+.dice-history .dice-action-label { display: block; color: #f0d49b; font-size: 16px; }
+.dice-history-panel{display:grid;align-content:start;gap:12px;min-width:0}.guest-dice .dice-panel{grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:24px;align-items:start}.guest-dice .dice-history-panel{border-left:1px solid #394132;padding-left:24px}.guest-dice .dice-history{max-height:55vh}.guest-dice .dice-history-panel h3{margin-top:0}@media(max-width:700px){.guest-dice .dice-panel{grid-template-columns:minmax(0,1fr)}.guest-dice .dice-history-panel{border-left:0;border-top:1px solid #394132;padding-left:0;padding-top:16px}}
+.dice-attack-results { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)); gap: 10px; margin: 12px 0; }
+.dice-attack-results>section { display: grid; align-content: start; gap: 8px; min-width: 0; border: 1px solid #537e9e; border-left: 4px solid #7fbde6; border-radius: 7px; padding: 12px; background: #152630; }
+.dice-attack-results h4 { margin: 0; color: #bce3ff; font-size: 18px; }
+.dice-attack-results output { color: #d5efff; font-size: 34px; font-weight: 700; line-height: 1.1; }
+.dice-attack-results strong { color: #bce3ff; font-size: 15px; }
+.dice-attack-results code { white-space: normal; overflow-wrap: anywhere; font-size: 15px; }
+.dice-attack-results .dice-result-damage { background: #302018; border-color: #9c694a; border-left-color: #e5a477; }
+.dice-result-damage h4,.dice-result-damage output { color: #ffc59e; }
+.dice-attack-results .is-critical { border-color: #d4b456; border-left-color: #ffe089; background: #302b15; }
+.dice-attack-results .is-critical strong,.dice-attack-results .is-critical output { color: #ffe089; }
+.dice-attack-results .is-miss { border-color: #9c6060; border-left-color: #d78c8c; background: #2b1d1d; }
+.dice-result-damage.is-miss output { text-decoration: line-through; color: #b7a8a2; }
+.dice-temporary-bonuses { border: 1px solid #596448; border-radius: 6px; background: #20271b; }
+.dice-temporary-bonuses>summary { cursor: pointer; padding: 10px; color: #eed6a4; font-weight: 600; }
+.dice-temporary-bonuses>div { display: grid; gap: 10px; padding: 12px; }

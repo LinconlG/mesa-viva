@@ -3,7 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": {"dev": "vite", "build": "vite build", "typecheck": "tsc --noEmit"},
-  "dependencies": {"@vitejs/plugin-react": "6.1.2", "vite": "8.3.4", "react": "19.3.1", "react-dom": "19.3.1", "socket.io-client": "4.8.4"},
-  "devDependencies": {"@types/react": "19.2.14", "@types/react-dom": "19.2.3"}
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "6.1.2",
+    "livekit-client": "2.23.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "socket.io-client": "4.8.4",
+    "vite": "8.3.4"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
+  }
 }

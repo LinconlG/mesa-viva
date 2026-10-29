@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import type { ParticipantSession } from '@mesa-viva/protocol';
+import type { ParticipantSession, SceneSummary, SceneTokenSummary, TokenMoveRequest, CombatState } from '@mesa-viva/protocol';
 import { ApiError, api, errorMessage } from './api';
 import { CampaignsScreen } from './CampaignsScreen';
 import { Laboratory } from './Laboratory';
+import { SceneWorkspace } from './SceneWorkspace';
+import { SceneViewport } from './SceneViewport';
+import { DicePanel } from './DicePanel';
+import { ChatPanel } from './ChatPanel';
+import { SoundPanel } from './SoundPanel';
+import { VoicePanel } from './VoicePanel';
+import { TableWindow } from './TableWindow';
+import { CombatPanel } from './CombatPanel';
+import { CharacterSheetDialog } from './CharacterSheetDialog';
+import './player-workspace.css';
 
 type BootState = 'loading' | 'demo' | 'setup' | 'login' | 'admin' | 'guest' | 'join';
 
@@ -169,9 +179,46 @@ function JoinScreen({ inviteCode }: { inviteCode: string }) {
   </AuthShell>;
 }
 
+const playerTools = [
+  ['scene', '▧', 'Cena'], ['characters', '✦', 'Ficha'], ['dice', '⚄', 'Dados'],
+  ['chat', '☏', 'Chat'], ['combat', '⚔', 'Combate'], ['sounds', '♫', 'Sons'],
+  ['voice', '♬', 'Voz'],
+] as const;
+type PlayerPanel = typeof playerTools[number][0];
+
 function GuestScreen({ session, onLogout }: { session: ParticipantSession; onLogout: () => void }) {
+  const sceneSectionRef = useRef<HTMLElement>(null);
   const [online, setOnline] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
+  const [activeScene, setActiveScene] = useState<SceneSummary | null>(null);
+  const [tokenMessage, setTokenMessage] = useState('');
+  const [combat, setCombat] = useState<CombatState | null>(null);
+  const [pendingMove, setPendingMove] = useState<{ tokenId: string; request: TokenMoveRequest } | null>(null);
+  const [sceneFullscreen, setSceneFullscreen] = useState(false);
+  const [activePanel, setActivePanel] = useState<PlayerPanel | null>('scene');
+  const [pointerMode, setPointerMode] = useState<'pan' | 'select'>('pan');
+  const [sheetOpen, setSheetOpen] = useState(true);
+  const [editingCharacter, setEditingCharacter] = useState<ParticipantSession['characters'][number] | null>(null);
+
+  useEffect(() => {
+    document.body.classList.add('player-table-open');
+    return () => document.body.classList.remove('player-table-open');
+  }, []);
+
+  function openSheet(character: ParticipantSession['characters'][number]) {
+    if (editingCharacter && editingCharacter.id !== character.id && !window.confirm('Trocar de ficha? Salve alterações pendentes antes de trocar.')) return;
+    setEditingCharacter(character); setSheetOpen(true);
+  }
+
+  useEffect(() => {
+    if (editingCharacter && !session.characters.some(character => character.id === editingCharacter.id)) setEditingCharacter(null);
+  }, [session.characters, editingCharacter]);
+
+  useEffect(() => {
+    const updateFullscreen = () => setSceneFullscreen(document.fullscreenElement === sceneSectionRef.current);
+    document.addEventListener('fullscreenchange', updateFullscreen);
+    return () => document.removeEventListener('fullscreenchange', updateFullscreen);
+  }, []);
 
   useEffect(() => {
     const socket = io({ transports: ['websocket', 'polling'] });
@@ -181,30 +228,93 @@ function GuestScreen({ session, onLogout }: { session: ParticipantSession; onLog
       if (reason === 'io server disconnect') onLogout();
     });
     socket.on('campaign:presence', payload => { if (payload.campaignId === session.campaignId) setOnlineCount(payload.onlineParticipantIds.length); });
+    socket.on('scene:active', scene => { if (!scene || scene.campaignId === session.campaignId) setActiveScene(scene); });
+    socket.on('combat:state', state => setCombat(current => current && current.sceneId === state.sceneId && current.revision > state.revision ? current : state));
+    socket.on('scene:tokens', payload => {
+      setActiveScene(current => !current || current.id !== payload.sceneId ? current : { ...current, tokens: payload.tokens });
+    });
     return () => { socket.disconnect(); };
   }, [session.campaignId]);
 
-  return <div className="guest-page">
-    <section className="guest-hero">
-      <div>
-        <p className="eyebrow">Sua mesa</p>
-        <h1>{session.campaignName}</h1>
-        <p>{session.roomOpen ? 'A sala está aberta. Seu acesso foi recuperado por esta sessão.' : 'A sala está fechada. Seus personagens continuam guardados.'}</p>
-        <div className="guest-meta"><span className={`live-pill ${online ? 'live' : 'offline'}`}><i />{online ? 'presença ativa' : 'reconectando'}</span><span>{onlineCount} jogador{onlineCount === 1 ? '' : 'es'} online</span></div>
+  async function movePlayerToken(tokenId: string, x: number, y: number, request: TokenMoveRequest) {
+    if (request.phase === 'commit') setPendingMove({ tokenId, request });
+    try {
+      const result = await api<{ token: SceneTokenSummary; distance: number; cost: number; remaining: number | null }>(`/api/tokens/${tokenId}/move`, { method: 'PUT', body: JSON.stringify(request) });
+      setActiveScene(current => !current || current.id !== result.token.sceneId ? current : { ...current, tokens: current.tokens.map(item => item.id === result.token.id ? result.token : item) });
+      if (request.phase === 'commit') setPendingMove(null);
+      const meters = (value: number) => Number(value.toFixed(2)).toLocaleString('pt-BR');
+      setTokenMessage(request.phase === 'cancel' ? '' : `${request.phase === 'preview' ? 'Prévia' : 'Movimento confirmado'}: ${meters(result.distance)} m${result.cost !== result.distance ? ` · custo ${meters(result.cost)} m` : ''}${result.remaining === null ? '' : ` · restante ${meters(result.remaining)} m`}`);
+      return true;
+    } catch (error) {
+      if (request.phase === 'commit' && error instanceof ApiError && error.status < 500 && error.code !== 'invalid_response') setPendingMove(null);
+      setTokenMessage(errorMessage(error));
+      return false;
+    }
+  }
+
+  async function changeObserver(tokenId: string) {
+    try {
+      const result = await api<{ scene: SceneSummary | null }>('/api/session/observer', { method: 'PUT', body: JSON.stringify({ tokenId }) });
+      setActiveScene(result.scene); setTokenMessage('');
+    } catch (error) { setTokenMessage(errorMessage(error)); }
+  }
+
+  async function toggleSceneFullscreen() {
+    try {
+      if (document.fullscreenElement === sceneSectionRef.current) await document.exitFullscreen();
+      else {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        await sceneSectionRef.current?.requestFullscreen();
+      }
+    } catch {
+      setTokenMessage('Não foi possível abrir a cena em tela cheia neste navegador.');
+    }
+  }
+
+  useEffect(() => {
+    let current = true;
+    api<{ scene: SceneSummary | null }>('/api/session/scene').then(result => { if (current) setActiveScene(result.scene); }).catch(() => { /* socket will retry the state */ });
+    return () => { current = false; };
+  }, [session.campaignId]);
+
+  return <section ref={sceneSectionRef} className={'player-workspace' + (activePanel ? '' : ' panel-collapsed')} aria-label="Mesa do jogador">
+    <nav className="player-toolrail" aria-label="Opções do jogador">
+      <button type="button" className="player-pointer-toggle" onClick={() => setPointerMode(current => current === 'pan' ? 'select' : 'pan')} title={pointerMode === 'pan' ? 'Mão ativa · alternar para cursor' : 'Cursor ativo · alternar para mão'} aria-label={pointerMode === 'pan' ? 'Mão ativa. Alternar para cursor' : 'Cursor ativo. Alternar para mão'}><span aria-hidden="true">{pointerMode === 'pan' ? '✋' : '➤'}</span><small>{pointerMode === 'pan' ? 'Mão' : 'Cursor'}</small></button>
+      {playerTools.map(([id, icon, label]) => <button type="button" key={id} className={activePanel === id ? 'active' : ''} aria-pressed={activePanel === id} aria-controls={`player-panel-${id}`} onClick={() => setActivePanel(current => current === id ? null : id)} title={label}><span aria-hidden="true">{icon}</span><small>{label}</small></button>)}
+      <div className="player-toolrail-bottom"><button type="button" onClick={() => void toggleSceneFullscreen()} title={sceneFullscreen ? 'Sair da tela cheia' : 'Tela cheia'} aria-label={sceneFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}><span aria-hidden="true">⛶</span><small>Tela cheia</small></button><button type="button" onClick={onLogout} title="Sair da sessão"><span aria-hidden="true">↪</span><small>Sair</small></button></div>
+    </nav>
+    <main className="player-scene" aria-label={activeScene?.name ?? 'Cena em exibição'}>
+      {activeScene?.imageName ? <SceneViewport key={activeScene.id} scene={activeScene} imageUrl={`/api/session/scene/image?v=${encodeURIComponent(activeScene.updatedAt)}`} storageKey={`mesa-viva-camera-player-${session.participantId}-${activeScene.id}`} className="player-map" panEnabled={pointerMode === 'pan'} tokens={activeScene.tokens} movableTokenIds={activeScene.tokens.filter(token => token.controllerId === session.participantId && !token.hidden && !token.locked && !pendingMove && (combat?.sceneId !== activeScene.id || (!combat.movementPaused && (!combat.enabled || (!combat.paused && combat.currentTokenId === token.id && (combat.entries.find(entry => entry.tokenId === token.id)?.movement?.budget ?? 0) > (combat.entries.find(entry => entry.tokenId === token.id)?.movement?.spent ?? 0)))))).map(token => token.id)} tokenImageUrl={token => `/api/session/tokens/${token.id}/image`} onMoveToken={movePlayerToken}/> : <div className="empty-state tall"><span>▧</span><p>{activeScene ? 'A cena ativa ainda não possui imagem de mapa.' : 'O mestre ainda não ativou uma cena.'}</p></div>}
+      {(tokenMessage || pendingMove) && <div className="player-scene-feedback" role="status">{tokenMessage && <p>{tokenMessage}</p>}{pendingMove && <button type="button" onClick={() => { const point = pendingMove.request.path.at(-1) ?? pendingMove.request.origin; void movePlayerToken(pendingMove.tokenId, point.x, point.y, pendingMove.request); }}>Confirmar movimento pendente (sem gastar novamente)</button>}{tokenMessage && <button type="button" className="player-feedback-dismiss" aria-label="Dispensar aviso de movimento" onClick={() => setTokenMessage('')}>×</button>}</div>}
+    </main>
+    <aside className="player-inspector" hidden={!activePanel} aria-label="Painel da opção selecionada">
+      <div className="player-panel-heading"><h2>{playerTools.find(([id]) => id === activePanel)?.[2]}</h2><button type="button" onClick={() => setActivePanel(null)} aria-label="Recolher painel direito" title="Recolher painel e ampliar a cena">×</button></div>
+      <div className="player-panel-scroll">
+        <section id="player-panel-scene" hidden={activePanel !== 'scene'} className="player-option-panel">
+          <p className="eyebrow">{session.campaignName}</p><h3>{activeScene?.name ?? 'Aguardando o mestre'}</h3>
+          <p className="player-panel-help">{session.roomOpen ? 'Sala aberta' : 'Sala fechada'} · {online ? 'Conectado' : 'Reconectando…'} · {onlineCount} jogador{onlineCount === 1 ? '' : 'es'} online</p>
+          <p className="player-panel-help">Você está jogando como {session.displayName}. A cena exibida é escolhida pelo mestre. Use a roda para zoom e a Mão para arrastar o mapa; o botão do meio também arrasta.</p>
+          {activeScene?.vision?.enabled && <><label>Token observador<select value={activeScene.vision.observerTokenId ?? ''} onChange={event => void changeObserver(event.target.value)} disabled={!activeScene.vision.observers?.length}><option value="" disabled>Sem observador autorizado</option>{activeScene.vision.observers?.map(observer => <option key={observer.id} value={observer.id}>{observer.name}</option>)}</select></label><p className="player-panel-help">{activeScene.vision.observerTokenId ? `Visão: ${activeScene.vision.rangeMeters} m` : 'O mestre precisa atribuir um token com visão para você.'}</p></>}
+        </section>
+        <section id="player-panel-characters" hidden={activePanel !== 'characters'} className="player-option-panel">
+          <p className="player-panel-help">A ficha abre sobre a cena. Minimizar preserva a edição; salve antes de trocar de personagem.</p>
+          {session.characters.length ? <div className="player-character-list">{session.characters.map(character => <button type="button" key={character.id} onClick={() => openSheet(character)}><strong>{character.name}</strong><span>Abrir ficha ↗</span></button>)}</div> : <p className="player-panel-help">O mestre ainda não associou um personagem a você.</p>}
+        </section>
+        <div id="player-panel-dice" hidden={activePanel !== 'dice'}><DicePanel key={session.campaignId} campaignId={session.campaignId} characters={session.characters}/></div>
+        <div id="player-panel-chat" hidden={activePanel !== 'chat'}><ChatPanel key={session.campaignId} campaignId={session.campaignId}/></div>
+        <div id="player-panel-combat" hidden={activePanel !== 'combat'}>{activeScene ? <CombatPanel key={activeScene.id} scene={activeScene}/> : <p className="player-panel-help">O mestre ainda não ativou uma cena.</p>}</div>
+        <div id="player-panel-sounds" hidden={activePanel !== 'sounds'}><SoundPanel key={session.campaignId} campaignId={session.campaignId}/></div>
+        <div id="player-panel-voice" hidden={activePanel !== 'voice'}><VoicePanel key={session.campaignId} campaignId={session.campaignId}/></div>
       </div>
-      <button className="ghost-button guest-logout" onClick={onLogout}>Sair</button>
-    </section>
-    <section className="guest-characters">
-      <div className="section-heading"><div><p className="eyebrow">Acesso persistente</p><h2>Seus personagens</h2></div><span>{session.characters.length}</span></div>
-      {session.characters.length === 0 ? <div className="empty-state tall"><span>◇</span><p>O mestre ainda não associou um personagem a você.</p></div> : <div className="guest-character-grid">{session.characters.map(character => <article key={character.id}><span>✦</span><strong>{character.name}</strong><small>Ficha vinculada a {session.displayName}</small></article>)}</div>}
-    </section>
-    <p className="guest-footnote">Para entrar em outro dispositivo, peça ao mestre um novo convite e recupere o mesmo participante na aprovação.</p>
-  </div>;
+    </aside>
+    <div className="player-window-dock">{editingCharacter && <TableWindow key={editingCharacter.id} title={`Ficha · ${editingCharacter.name}`} storageKey={`mesa-viva-player-sheet-${session.participantId}`} open={sheetOpen} onMinimize={() => setSheetOpen(false)} onRestore={() => setSheetOpen(true)}><CharacterSheetDialog character={editingCharacter} onClose={() => setSheetOpen(false)}/></TableWindow>}</div>
+  </section>;
 }
 
 export function App() {
   const [view, setView] = useState<'campaigns' | 'lab'>('campaigns');
   const inviteCode = window.location.pathname.startsWith('/entrar/') ? decodeURIComponent(window.location.pathname.slice('/entrar/'.length).split('/')[0] ?? '') : '';
+  const sceneId = window.location.pathname.startsWith('/cenas/') ? decodeURIComponent(window.location.pathname.slice('/cenas/'.length).split('/')[0] ?? '') : '';
   const [boot, setBoot] = useState<BootState>('loading');
   const [session, setSession] = useState<ParticipantSession | null>(null);
 
@@ -249,6 +359,9 @@ export function App() {
         ? { initials: 'MV', name: 'Mestre', detail: 'Prévia demonstrável' }
         : { initials: '–', name: 'Visitante', detail: 'Acesso' };
 
+  if (boot === 'admin' && sceneId) return <SceneWorkspace initialSceneId={sceneId}/>;
+  if (boot === 'guest' && session) return <GuestScreen key={`${session.campaignId}-${session.participantId}`} session={session} onLogout={logoutGuest}/>;
+
   return <div className="shell">
     <header>
       <Logo/>
@@ -258,10 +371,9 @@ export function App() {
       </nav>
       <div className="profile"><span>{profile.initials}</span><div><strong>{profile.name}</strong><small>{profile.detail}</small></div>
         {boot === 'admin' && <button className="profile-action" onClick={logoutAdmin}>Sair</button>}
-        {boot === 'guest' && <button className="profile-action" onClick={logoutGuest}>Sair</button>}
       </div>
     </header>
-    {view === 'lab' ? <Laboratory/> : boot === 'admin' ? <CampaignsScreen mode="live"/> : boot === 'demo' ? <CampaignsScreen mode="demo"/> : boot === 'guest' && session ? <GuestScreen session={session} onLogout={logoutGuest}/> : boot === 'join' ? <JoinScreen inviteCode={inviteCode}/> : boot === 'setup' ? <SetupScreen onDone={detect}/> : boot === 'login' ? <LoginScreen onDone={detect}/> : <div className="boot-screen"><div className="loading-line"/><p>Preparando a mesa...</p></div>}
+    {view === 'lab' ? <Laboratory/> : boot === 'admin' ? <CampaignsScreen mode="live"/> : boot === 'demo' ? <CampaignsScreen mode="demo"/> : boot === 'join' ? <JoinScreen inviteCode={inviteCode}/> : boot === 'setup' ? <SetupScreen onDone={detect}/> : boot === 'login' ? <LoginScreen onDone={detect}/> : <div className="boot-screen"><div className="loading-line"/><p>Preparando a mesa...</p></div>}
     <footer><span>React + TypeScript + Vite</span><span>Fastify + Socket.IO + SQLite</span><span>Docker Compose + Caddy</span></footer>
   </div>;
 }

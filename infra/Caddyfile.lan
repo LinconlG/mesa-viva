@@ -1,0 +1,22 @@
+{
+  admin 127.0.0.1:12019
+  auto_https disable_redirects
+  skip_install_trust
+  servers {
+    protocols h1 h2
+  }
+}
+
+https://{$LAN_IP}:8443 {
+  bind {$LAN_IP}
+  tls internal
+  encode zstd gzip
+  header X-Content-Type-Options nosniff
+  reverse_proxy 127.0.0.1:3100
+}
+
+https://{$LAN_IP}:8444 {
+  bind {$LAN_IP}
+  tls internal
+  reverse_proxy 127.0.0.1:17880
+}

@@ -11,6 +11,7 @@ import {
   createCampaign,
   createCharacter,
   exportCampaign,
+  getCharacterSheet,
   listCampaigns,
   listCharacters,
   listJoinRequests,
@@ -25,10 +26,31 @@ import {
   setAdminPassword,
   setRoomOpen,
   updateCampaign,
+  updateCharacterSheet,
   verifyAdminPassword
 } from './campaigns.js';
 import { attachRealtime } from './realtime.js';
+import { registerDiceRoutes } from './dice.js';
+import { registerChatRoutes } from './chat.js';
+import { registerSoundRoutes } from './sounds.js';
+import { registerVoiceRoutes } from './voice.js';
+import { validateServerDeployment } from './deployment.js';
+import { registerCombatRoutes } from './combat.js';
+import { movePlayerToken } from './movement.js';
+import type { TokenMoveRequest } from '@mesa-viva/protocol';
 import { adminToken, ensureAdminSecret, parseCookies, validAdminToken } from './session.js';
+import { activateScene, createAsset, createScene, createSceneToken, deleteAsset, deleteScene, deleteSceneToken, getActiveScene, getAssetImage, getPlayerActiveScene, getScene, getSceneImage, listAssets, listScenes, moveSceneToken, moveSceneTokenAsMaster, setSceneImage, setSceneImageAsset, updateScene, updateSceneToken, type GridKind } from './scenes.js';
+import type { LibraryCategory, SceneLayers } from '@mesa-viva/protocol';
+import { createNpcTemplate, deleteNpcTemplate, getNpcTemplate, instantiateNpcs, listNpcTemplates, updateNpcTemplate } from './npcs.js';
+import { setCharacterPortrait } from './portraits.js';
+import { deleteObstacle, saveObstacle } from './obstacles.js';
+import { applyPlayerVision, chooseObserver, resetExploration, setTokenVision, setVision } from './vision.js';
+import { changeFogRegion } from './manualFog.js';
+import { deleteLight, saveLight, setAmbient } from './lighting.js';
+import type { SceneLight } from '@mesa-viva/protocol';
+import type { FogRegion } from '@mesa-viva/protocol';
+import type { SceneObstacle } from '@mesa-viva/protocol';
+import type { CharacterSummary } from '@mesa-viva/protocol';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '../../../');
@@ -38,8 +60,20 @@ function sendError(reply: FastifyReply, error: unknown) {
   const statuses: Record<string, number> = {
     campaign_limit: 409, campaign_not_found: 404, invite_not_found: 404, room_closed: 409,
     request_not_found: 404, request_unavailable: 409, participant_not_found: 404, participant_limit: 409,
-    character_not_found: 404, invalid_campaign_name: 400, invalid_display_name: 400,
-    invalid_character_name: 400, weak_password: 400
+    character_not_found: 404, character_access_denied: 403, invalid_campaign_name: 400, invalid_display_name: 400,
+    npc_template_not_found: 404, invalid_npc_count: 400,
+    invalid_character_kind: 400, invalid_companion_parent: 400,
+    invalid_obstacle: 400, obstacle_not_found: 404, obstacle_limit: 409, movement_blocked: 409,
+    invalid_movement_command: 400, movement_conflict: 409, movement_paused: 409, movement_out_of_turn: 409, movement_budget_exceeded: 409,
+    invalid_vision_range: 400, observer_not_allowed: 403,
+    invalid_fog_region: 400, fog_region_not_found: 404, fog_region_limit: 409,
+    invalid_lighting: 400, light_not_found: 404, light_limit: 409,
+    invalid_character_name: 400, invalid_scene_name: 400, invalid_grid_kind: 400,
+    invalid_scene_scale: 400, invalid_scene_image: 400, scene_image_too_large: 413,
+    invalid_asset_image: 400, invalid_asset_category: 400, invalid_asset_dimensions: 400, invalid_asset_name: 400, asset_too_large: 413,
+    invalid_token_name: 400, invalid_token_size: 400, invalid_token_position: 400,
+    scene_not_found: 404, scene_image_not_found: 404, scene_layer_locked: 409, active_scene_delete_denied: 409, asset_not_found: 404,
+    token_not_found: 404, token_control_denied: 403, token_locked: 409, character_token_exists: 409, movement_unavailable: 409, weak_password: 400
   };
   return reply.code(statuses[code] ?? 500).send({ error: code });
 }
@@ -48,8 +82,15 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
   const databasePath = options.databasePath ?? process.env.DATABASE_PATH ?? join(root, 'data/mesa-viva.sqlite');
   const db: Database = openDatabase(databasePath);
   const secret = ensureAdminSecret(db);
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
+  const app = Fastify({ logger: process.env.NODE_ENV !== 'test', trustProxy: process.env.TRUST_PROXY_LOOPBACK === 'true' ? '127.0.0.1' : false });
+  const secureCookie = process.env.COOKIE_SECURE === 'true' ? '; Secure' : '';
+  app.addContentTypeParser(/^image\/(png|jpeg|webp|gif)$/, { parseAs: 'buffer', bodyLimit: 25 * 1024 * 1024 }, (_request, body, done) => done(null, body));
   const hub = attachRealtime({ server: app.server, db, adminSecret: secret });
+  registerDiceRoutes(app, db, secret, hub);
+  const chat = registerChatRoutes(app, db, secret, hub);
+  const sounds = registerSoundRoutes(app, db, secret, hub);
+  const voice = registerVoiceRoutes(app, db, secret, hub);
+  registerCombatRoutes(app, db, secret, hub);
   const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
   function allowLogin(ip: string) {
@@ -78,7 +119,7 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
     if (db.prepare('SELECT id FROM admin_credentials WHERE id=1').get()) return reply.code(409).send({ error: 'already_configured' });
     try {
       setAdminPassword(db, (request.body as { password?: string } | null)?.password ?? '');
-      reply.header('set-cookie', `mesa_admin=${adminToken(secret)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
+      reply.header('set-cookie', `mesa_admin=${adminToken(secret)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secureCookie}`);
       return { ok: true };
     } catch (error) { return sendError(reply, error); }
   });
@@ -86,11 +127,11 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
     if (!allowLogin(request.ip)) return reply.code(429).send({ error: 'too_many_attempts' });
     if (!verifyAdminPassword(db, (request.body as { password?: string } | null)?.password ?? '')) return reply.code(401).send({ error: 'invalid_password' });
     loginAttempts.delete(request.ip);
-    reply.header('set-cookie', `mesa_admin=${adminToken(secret)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
+    reply.header('set-cookie', `mesa_admin=${adminToken(secret)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secureCookie}`);
     return { ok: true };
   });
   app.post('/api/admin/logout', async (_request, reply) => {
-    reply.header('set-cookie', 'mesa_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    reply.header('set-cookie', `mesa_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookie}`);
     return { ok: true };
   });
 
@@ -113,6 +154,8 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
   app.post('/api/campaigns/:id/room', { preHandler: requireAdmin }, async (request, reply) => {
     try {
       const campaign = setRoomOpen(db, (request.params as { id: string }).id, Boolean((request.body as { open?: boolean }).open));
+      if (!campaign.roomOpen) { chat.clear(campaign.id); sounds.stop(campaign.id); voice.invalidate(campaign.id); }
+      else hub.chatCleared(campaign.id);
       hub.accessChanged(campaign.id);
       return { campaign };
     } catch (error) { return sendError(reply, error); }
@@ -120,6 +163,9 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
   app.post('/api/campaigns/:id/archive', { preHandler: requireAdmin }, async (request, reply) => {
     try {
       const campaign = archiveCampaign(db, (request.params as { id: string }).id);
+      voice.invalidate(campaign.id);
+      chat.clear(campaign.id);
+      sounds.stop(campaign.id);
       hub.disconnectCampaign(campaign.id);
       hub.campaignsChanged();
       return { campaign };
@@ -161,8 +207,8 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
   app.post('/api/campaigns/:id/characters', { preHandler: requireAdmin }, async (request, reply) => {
     try {
       const campaignId = (request.params as { id: string }).id;
-      const body = request.body as { name?: string; participantId?: string | null } | null;
-      const character = createCharacter(db, campaignId, { name: body?.name ?? '', participantId: body?.participantId ?? null });
+      const body = request.body as { name?: string; participantId?: string | null; kind?: CharacterSummary['kind']; parentCharacterId?: string | null } | null;
+      const character = createCharacter(db, campaignId, { name: body?.name ?? '', ...(body?.participantId !== undefined ? { participantId: body.participantId } : {}), ...(body?.kind ? { kind: body.kind } : {}), ...(body?.parentCharacterId ? { parentCharacterId: body.parentCharacterId } : {}) });
       hub.accessChanged(campaignId);
       return { character };
     } catch (error) { return sendError(reply, error); }
@@ -174,6 +220,372 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
       hub.accessChanged(character.campaignId);
       return { character };
     } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/characters/:id/sheet', async (request, reply) => {
+    try {
+      const characterId = (request.params as { id: string }).id;
+      const result = getCharacterSheet(db, characterId);
+      const admin = validAdminToken(secret, parseCookies(request.headers.cookie).mesa_admin);
+      const session = admin ? null : recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+      if (!admin && (!session || result.character.participantId !== session.participantId)) return reply.code(403).send({ error: 'character_access_denied' });
+      return result;
+    } catch (error) { return sendError(reply, error); }
+  });
+  function authorizedCharacter(request: FastifyRequest) {
+    const { character } = getCharacterSheet(db, (request.params as { id: string }).id);
+    const cookies = parseCookies(request.headers.cookie);
+    if (!validAdminToken(secret, cookies.mesa_admin)) {
+      const session = recoverSession(db, cookies.mesa_session ?? '');
+      if (!session || session.participantId !== character.participantId) throw new Error('character_access_denied');
+    }
+    return character;
+  }
+  app.get('/api/characters/:id/portrait', async (request, reply) => {
+    try {
+      const character = authorizedCharacter(request);
+      if (!character.portraitAssetId) throw new Error('asset_not_found');
+      const image = getAssetImage(db, character.portraitAssetId);
+      return reply.header('cache-control', 'private, no-store').type(image.mime).send(image.data);
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/characters/:id/portrait', async (request, reply) => {
+    try {
+      const current = authorizedCharacter(request);
+      const character = setCharacterPortrait(db, current.id, { mime: String(request.headers['content-type'] ?? ''), fileName: decodeURIComponent(String(request.headers['x-file-name'] ?? 'retrato')), width: Number(request.headers['x-image-width']), height: Number(request.headers['x-image-height']) }, request.body as Buffer);
+      hub.accessChanged(character.campaignId);
+      return { character };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/characters/:id/portrait', async (request, reply) => {
+    try {
+      const current = authorizedCharacter(request);
+      if (!db.prepare('SELECT id FROM campaigns WHERE id=? AND archived_at IS NULL').get(current.campaignId)) throw new Error('campaign_not_found');
+      db.prepare('UPDATE characters SET portrait_asset_id=NULL,updated_at=? WHERE id=?').run(new Date().toISOString(), current.id);
+      hub.accessChanged(current.campaignId);
+      return { character: getCharacterSheet(db, current.id).character };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/characters/:id/sheet', async (request, reply) => {
+    try {
+      const characterId = (request.params as { id: string }).id;
+      const current = getCharacterSheet(db, characterId);
+      const admin = validAdminToken(secret, parseCookies(request.headers.cookie).mesa_admin);
+      const session = admin ? null : recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+      if (!admin && (!session || current.character.participantId !== session.participantId)) return reply.code(403).send({ error: 'character_access_denied' });
+      const body = request.body as { sheet?: unknown; baseHitPoints?: unknown; baseSlots?: unknown } | null;
+      if (body?.baseHitPoints && JSON.stringify(body.baseHitPoints) !== JSON.stringify(current.sheet.hitPoints)) return reply.code(409).send({ error: 'sheet_hp_conflict' });
+      if (body?.baseSlots && JSON.stringify(body.baseSlots) !== JSON.stringify(current.sheet.spellcasting.slots)) return reply.code(409).send({ error: 'sheet_slots_conflict' });
+      const result = updateCharacterSheet(db, characterId, body?.sheet);
+      hub.accessChanged(result.character.campaignId);
+      hub.characterChanged(characterId, true);
+      return result;
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/campaigns/:id/scenes', { preHandler: requireAdmin }, async request => ({ scenes: listScenes(db, (request.params as { id: string }).id) }));
+  app.get('/api/scenes/:id/token-preview', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const scene = getScene(db, (request.params as { id: string }).id);
+      const tokenId = (request.query as { tokenId?: unknown }).tokenId;
+      if (typeof tokenId !== 'string' || !scene.tokens.some(token => token.id === tokenId)) throw new Error('observer_not_allowed');
+      scene.tokens = scene.tokens.filter(token => (scene.layers.tokens.visible && !token.hidden) || token.id === tokenId);
+      return reply.header('cache-control', 'private, no-store').send({ scene: applyPlayerVision(db, scene, '', { tokenPerspectiveId: tokenId, persistExploration: false }) });
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/scenes/:id/player-preview', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const scene = getScene(db, (request.params as { id: string }).id);
+      const query = request.query as { participantId?: string };
+      const participantId = query.participantId ?? '';
+      if (!db.prepare('SELECT id FROM participants WHERE id=? AND campaign_id=? AND access_revoked_at IS NULL').get(participantId, scene.campaignId)) throw new Error('participant_not_found');
+      scene.tokens = scene.layers.tokens.visible ? scene.tokens.filter(token => !token.hidden) : [];
+      const preview = applyPlayerVision(db, scene, participantId, { persistExploration: false });
+      return reply.header('cache-control', 'private, no-store').send({ scene: preview });
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/scenes/:id/vision', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const body = request.body as { enabled?: boolean; memoryEnabled?: boolean; manualEnabled?: boolean } | null;
+      const campaignId = setVision(db, sceneId, Boolean(body?.enabled), typeof body?.memoryEnabled === 'boolean' ? body.memoryEnabled : undefined, typeof body?.manualEnabled === 'boolean' ? body.manualEnabled : undefined);
+      const scene = getScene(db, sceneId);
+      if (scene.status === 'active') hub.sceneChanged(campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/tokens/:id/vision', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { grantsVision?: boolean; rangeMeters?: number; darkvisionMeters?: number } | null;
+      const result = setTokenVision(db, (request.params as { id: string }).id, Boolean(body?.grantsVision), Number(body?.rangeMeters), body?.darkvisionMeters === undefined ? undefined : Number(body.darkvisionMeters));
+      const scene = getScene(db, result.sceneId);
+      if (scene.status === 'active') hub.sceneChanged(result.campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/fog-regions', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const campaignId = changeFogRegion(db, sceneId, request.body as Omit<FogRegion, 'id'>);
+      const scene = getScene(db, sceneId);
+      if (scene.status === 'active') hub.sceneChanged(campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/scenes/:id/lighting', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const campaignId = setAmbient(db, sceneId, (request.body as { ambient?: string } | null)?.ambient ?? '');
+      const scene = getScene(db, sceneId);
+      hub.sceneTokensChanged(scene.id);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/lights', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const campaignId = saveLight(db, sceneId, request.body as Omit<SceneLight, 'id'>);
+      const scene = getScene(db, sceneId);
+      hub.sceneTokensChanged(scene.id);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/scenes/:id/lights/:lightId', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const params = request.params as { id: string; lightId: string };
+      const campaignId = saveLight(db, params.id, request.body as Omit<SceneLight, 'id'>, params.lightId);
+      const scene = getScene(db, params.id);
+      hub.sceneTokensChanged(scene.id);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/scenes/:id/lights/:lightId', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const params = request.params as { id: string; lightId: string };
+      const campaignId = deleteLight(db, params.id, params.lightId);
+      const scene = getScene(db, params.id);
+      hub.sceneTokensChanged(scene.id);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/scenes/:id/fog-regions/:regionId', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const params = request.params as { id: string; regionId: string };
+      const campaignId = changeFogRegion(db, params.id, null, params.regionId);
+      const scene = getScene(db, params.id);
+      if (scene.status === 'active') hub.sceneChanged(campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/exploration/reset', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const body = request.body as { tokenId?: string } | null;
+      if (body?.tokenId !== undefined && (typeof body.tokenId !== 'string' || !body.tokenId)) throw new Error('token_not_found');
+      const campaignId = resetExploration(db, sceneId, body?.tokenId);
+      const scene = getScene(db, sceneId);
+      if (scene.status === 'active') hub.sceneChanged(campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/session/observer', async (request, reply) => {
+    const session = recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+    if (!session) return reply.code(401).send({ error: 'session_required' });
+    try {
+      const scene = getActiveScene(db, session.campaignId);
+      if (!scene) throw new Error('scene_not_found');
+      chooseObserver(db, scene.id, session.participantId, (request.body as { tokenId?: string } | null)?.tokenId ?? '');
+      hub.sceneTokensChanged(scene.id);
+      return { scene: getPlayerActiveScene(db, session.campaignId, session.participantId) };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/obstacles', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const sceneId = (request.params as { id: string }).id;
+      const body = request.body as Omit<SceneObstacle, 'id'> | null;
+      if (!body) throw new Error('invalid_obstacle');
+      const obstacles = saveObstacle(db, sceneId, body);
+      const scene = getScene(db, sceneId);
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { obstacles };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/scenes/:id/obstacles/:obstacleId', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const params = request.params as { id: string; obstacleId: string };
+      const body = request.body as Omit<SceneObstacle, 'id'> | null;
+      if (!body) throw new Error('invalid_obstacle');
+      const obstacles = saveObstacle(db, params.id, body, params.obstacleId);
+      const scene = getScene(db, params.id);
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { obstacles };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/scenes/:id/obstacles/:obstacleId', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const params = request.params as { id: string; obstacleId: string };
+      const obstacles = deleteObstacle(db, params.id, params.obstacleId);
+      const scene = getScene(db, params.id);
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { obstacles };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/campaigns/:id/npc-templates', { preHandler: requireAdmin }, async request => ({ templates: listNpcTemplates(db, (request.params as { id: string }).id) }));
+  app.post('/api/campaigns/:id/npc-templates', { preHandler: requireAdmin }, async (request, reply) => {
+    try { return createNpcTemplate(db, (request.params as { id: string }).id, (request.body as { name?: string } | null)?.name ?? ''); }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/npc-templates/:id/sheet', { preHandler: requireAdmin }, async (request, reply) => {
+    try { return getNpcTemplate(db, (request.params as { id: string }).id); }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/npc-templates/:id/sheet', { preHandler: requireAdmin }, async (request, reply) => {
+    try { return updateNpcTemplate(db, (request.params as { id: string }).id, { sheet: (request.body as { sheet?: unknown } | null)?.sheet }); }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/npc-templates/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try { return updateNpcTemplate(db, (request.params as { id: string }).id, { name: (request.body as { name?: string } | null)?.name ?? '' }); }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/npc-templates/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try { deleteNpcTemplate(db, (request.params as { id: string }).id); return { ok: true }; }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/npcs', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { templateId?: string; count?: number; hidden?: boolean } | null;
+      const result = instantiateNpcs(db, (request.params as { id: string }).id, { templateId: body?.templateId ?? '', count: Number(body?.count ?? 1), hidden: body?.hidden !== false });
+      hub.accessChanged(result.campaignId);
+      hub.sceneTokensChanged((request.params as { id: string }).id);
+      return { tokens: result.tokens, characters: listCharacters(db, result.campaignId) };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/campaigns/:id/library', { preHandler: requireAdmin }, async request => {
+    const query = request.query as { search?: string; category?: LibraryCategory };
+    return { assets: listAssets(db, (request.params as { id: string }).id, query) };
+  });
+  app.post('/api/campaigns/:id/library', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const headers = request.headers;
+      const asset = createAsset(db, (request.params as { id: string }).id, {
+        name: decodeURIComponent(String(headers['x-asset-name'] ?? '')),
+        fileName: decodeURIComponent(String(headers['x-file-name'] ?? 'imagem')),
+        mime: String(headers['content-type'] ?? ''), category: String(headers['x-asset-category'] ?? 'illustration') as LibraryCategory,
+        width: Number(headers['x-image-width']), height: Number(headers['x-image-height'])
+      }, request.body as Buffer);
+      return { asset };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/library/:id/image', { preHandler: requireAdmin }, async (request, reply) => {
+    try { const image = getAssetImage(db, (request.params as { id: string }).id); return reply.type(image.mime).send(image.data); }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/campaigns/:campaignId/library/:assetId', { preHandler: requireAdmin }, async (request, reply) => {
+    try { const params = request.params as { campaignId: string; assetId: string }; deleteAsset(db, params.campaignId, params.assetId); return { ok: true }; }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/scenes/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try { return { scene: getScene(db, (request.params as { id: string }).id) }; }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/campaigns/:id/scenes', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { name?: string; gridKind?: GridKind; assetId?: string } | null;
+      return { scene: createScene(db, (request.params as { id: string }).id, { name: body?.name ?? '', gridKind: body?.gridKind ?? 'square', ...(body?.assetId ? { assetId: body.assetId } : {}) }) };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/scenes/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { name?: string; gridKind?: GridKind; gridSize?: number; gridOffsetX?: number; gridOffsetY?: number; gridColor?: string; gridOpacity?: number; gridThickness?: number; metersPerCell?: number; snapEnabled?: boolean; imageWidth?: number; imageHeight?: number; layers?: SceneLayers } | null;
+      const scene = updateScene(db, (request.params as { id: string }).id, { name: body?.name ?? '', gridKind: body?.gridKind ?? 'square', gridSize: Number(body?.gridSize), gridOffsetX: Number(body?.gridOffsetX), gridOffsetY: Number(body?.gridOffsetY), gridOpacity: Number(body?.gridOpacity), gridThickness: Number(body?.gridThickness), metersPerCell: Number(body?.metersPerCell), snapEnabled: Boolean(body?.snapEnabled), imageWidth: Number(body?.imageWidth), imageHeight: Number(body?.imageHeight), ...(body?.gridColor ? { gridColor: body.gridColor } : {}), ...(body?.layers ? { layers: body.layers } : {}) });
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/activate', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const wasActive = getScene(db, (request.params as { id: string }).id).status === 'active';
+      const scene = activateScene(db, (request.params as { id: string }).id);
+      if (!wasActive) sounds.sceneActivated(scene.id);
+      hub.sceneChanged(scene.campaignId);
+      return { scene };
+    }
+    catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/scenes/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const result = deleteScene(db, (request.params as { id: string }).id);
+      return { ok: true, campaignId: result.campaignId };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/image-asset', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const scene = setSceneImageAsset(db, (request.params as { id: string }).id, (request.body as { assetId?: string }).assetId ?? '');
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/scenes/:id/image', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const name = decodeURIComponent(String(request.headers['x-file-name'] ?? 'mapa'));
+      const scene = setSceneImage(db, (request.params as { id: string }).id, request.body as Buffer, String(request.headers['content-type'] ?? ''), name, Number(request.headers['x-image-width']), Number(request.headers['x-image-height']));
+      if (scene.status === 'active') hub.sceneChanged(scene.campaignId);
+      return { scene };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/scenes/:id/image', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const image = getSceneImage(db, (request.params as { id: string }).id);
+      return reply.header('cache-control', 'private, no-cache').type(image.mime).send(image.data);
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.post('/api/scenes/:id/tokens', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { name?: string; characterId?: string | null; controllerId?: string | null; assetId?: string | null; footprint?: number; visualSize?: number };
+      const token = createSceneToken(db, (request.params as { id: string }).id, body);
+      hub.sceneTokensChanged(token.sceneId);
+      return { token };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/tokens/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as { name?: string; controllerId?: string | null; assetId?: string | null; footprint?: number; visualSize?: number; rotation?: number; hidden?: boolean; locked?: boolean };
+      const token = updateSceneToken(db, (request.params as { id: string }).id, { name: body.name ?? '', controllerId: body.controllerId ?? null, assetId: body.assetId ?? null, footprint: Number(body.footprint), visualSize: Number(body.visualSize), rotation: Number(body.rotation), hidden: Boolean(body.hidden), locked: Boolean(body.locked) });
+      hub.sceneTokensChanged(token.sceneId);
+      return { token };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.patch('/api/tokens/:id/position', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const body = request.body as TokenMoveRequest & { x?: number; y?: number; countMovement?: boolean };
+      if (body?.countMovement === true) return movePlayerToken(db, hub, (request.params as { id: string }).id, 'admin', body, true);
+      const token = moveSceneTokenAsMaster(db, (request.params as { id: string }).id, Number(body.x), Number(body.y));
+      hub.sceneTokensChanged(token.sceneId);
+      return { token };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/tokens/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const tokenId = (request.params as { id: string }).id;
+      const token = db.prepare('SELECT scene_id sceneId FROM scene_tokens WHERE id=?').get(tokenId) as { sceneId: string } | undefined;
+      deleteSceneToken(db, tokenId);
+      if (token) hub.sceneTokensChanged(token.sceneId);
+      return { ok: true };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.put('/api/tokens/:id/move', async (request, reply) => {
+    const session = recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+    if (!session) return reply.code(401).send({ error: 'session_required' });
+    try {
+      return movePlayerToken(db, hub, (request.params as { id: string }).id, session.participantId, request.body as TokenMoveRequest);
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.get('/api/session/tokens/:id/image', async (request, reply) => {
+    const session = recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+    if (!session) return reply.code(401).send({ error: 'session_required' });
+    const scene = getPlayerActiveScene(db, session.campaignId, session.participantId);
+    const token = scene?.tokens.find(item => item.id === (request.params as { id: string }).id);
+    if (!token || !token.assetId) return reply.code(404).send({ error: 'asset_not_found' });
+    try { const image = getAssetImage(db, token.assetId); return reply.header('cache-control','private, no-cache').type(image.mime).send(image.data); }
+    catch (error) { return sendError(reply, error); }
   });
 
   app.get('/api/join/:inviteCode', async (request, reply) => {
@@ -204,21 +616,38 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
   app.post('/api/join-requests/:id/claim', async (request, reply) => {
     try {
       const result = claimApprovedJoin(db, (request.params as { id: string }).id, (request.body as { claimCode?: string }).claimCode ?? '');
-      if (result.status === 'approved') reply.header('set-cookie', `mesa_session=${result.sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=7776000`);
+      if (result.status === 'approved') reply.header('set-cookie', `mesa_session=${result.sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=7776000${secureCookie}`);
       return { status: result.status, expiresAt: result.status === 'approved' ? result.expiresAt : undefined };
     } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/participants/:id/revoke', { preHandler: requireAdmin }, async (request, reply) => {
     try {
       const result = revokeParticipant(db, (request.params as { id: string }).id);
+      voice.invalidate(result.campaignId);
       hub.disconnectParticipant((request.params as { id: string }).id);
       hub.accessChanged(result.campaignId);
       return { ok: true };
     } catch (error) { return sendError(reply, error); }
   });
   app.get('/api/session', async request => ({ session: recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '') }));
+  app.get('/api/session/scene', async (request, reply) => {
+    const session = recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+    if (!session) return reply.code(401).send({ error: 'session_required' });
+    return { scene: getPlayerActiveScene(db, session.campaignId, session.participantId) };
+  });
+  app.get('/api/session/scene/image', async (request, reply) => {
+    const session = recoverSession(db, parseCookies(request.headers.cookie).mesa_session ?? '');
+    if (!session) return reply.code(401).send({ error: 'session_required' });
+    const scene = getActiveScene(db, session.campaignId);
+    if (!scene) return reply.code(404).send({ error: 'scene_not_found' });
+    if (!scene.layers.background.visible) return reply.code(404).send({ error: 'scene_image_not_found' });
+    try {
+      const image = getSceneImage(db, scene.id);
+      return reply.header('cache-control', 'private, no-cache').type(image.mime).send(image.data);
+    } catch (error) { return sendError(reply, error); }
+  });
   app.post('/api/session/logout', async (_request, reply) => {
-    reply.header('set-cookie', 'mesa_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+    reply.header('set-cookie', `mesa_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie}`);
     return { ok: true };
   });
 
@@ -229,6 +658,8 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { process.loadEnvFile(join(root, '.env')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  validateServerDeployment();
   const port = Number(process.env.PORT || 3000);
   const host = process.env.HOST || '0.0.0.0';
   const app = await buildApp();
