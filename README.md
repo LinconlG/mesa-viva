@@ -23,7 +23,7 @@ Para jogar só neste PC, mantenha `npm start`. Para aparelhos na mesma rede, vej
 - solicitações de entrada, aprovação, recuperação de sessão por 90 dias e revogação;
 - personagens persistentes por campanha, criados no painel e associados na aprovação ou depois;
 - presença, solicitações e mudanças de acesso sincronizadas por Socket.IO;
-- edição, arquivamento reversível, restauração e exportação segura de campanhas;
+- edição, arquivamento reversível, restauração, exportação segura e exclusão definitiva de campanhas com confirmação pelo nome;
 - cenas persistentes em preparação ou ativas, com configuração de grid, escala e encaixe;
 - editor de cena em página própria, com upload de mapa, tela cheia, ferramentas laterais e navegador inferior de cenas;
 - jogadores recebem somente a cena ativa, atualizada em tempo real sem expor cenas em preparação;

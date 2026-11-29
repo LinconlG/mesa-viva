@@ -326,5 +326,16 @@ export function registerSoundRoutes(app: FastifyInstance, db: Database, secret: 
     if (!playlist) return;
     const current = settle(state(scene.campaignId)); startPlaylist(current, playlist); current.revision++; current.serverAt = Date.now(); saveState(current); hub.soundChanged(current);
   }
-  return { stop, sceneActivated };
+  function prepareRemoval(campaignId: string) {
+    // Capture the revision before the campaign is deleted; clients reject older
+    // states. Publish the stop only after the database transaction succeeds.
+    const current = state(campaignId);
+    current.music = null; current.ambients = []; current.queue = null; current.fade = null;
+    current.revision++; current.effectEpoch++; current.serverAt = Date.now();
+    return () => {
+      for (const [id, item] of shortEffects) if (item.campaignId === campaignId) shortEffects.delete(id);
+      hub.soundChanged(current);
+    };
+  }
+  return { stop, prepareRemoval, sceneActivated };
 }

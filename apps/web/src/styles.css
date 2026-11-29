@@ -94,6 +94,22 @@
 .campaign-settings-actions button.restore{border-color:#5f7658;background:#293326;color:#cce0c5}
 .campaign-settings-actions button:disabled{opacity:.35;cursor:not-allowed}
 .settings-note{display:block;color:var(--muted);font-size:11.5px;line-height:1.55;margin-top:12px}
+.campaign-delete-button{display:inline-flex;align-items:center;justify-content:center;gap:9px;border:1px solid #b65a4c;background:#552923;color:#ffe0da;padding:11px 15px;font-size:14.38px;cursor:pointer;border-radius:2px}
+.campaign-settings-modal>.campaign-delete-button{width:100%;margin-top:22px}
+.campaign-delete-button:hover:not(:disabled){background:#71362e;border-color:#e88a78}
+.campaign-delete-button:disabled,.campaign-cancel-button:disabled{opacity:.45;cursor:not-allowed}
+.campaign-delete-modal{position:fixed;margin:auto;max-height:calc(100dvh - 32px);overflow:auto;color:#e9e7dc}
+.campaign-delete-modal::backdrop{background:#050705d9;backdrop-filter:blur(7px)}
+.campaign-delete-description{color:#b7bbb1;font-size:14.38px;line-height:1.65}
+.campaign-delete-description strong{color:#ffe0da;overflow-wrap:anywhere}
+.campaign-delete-description small{color:var(--muted)}
+.campaign-delete-modal label strong{text-transform:none;letter-spacing:normal;overflow-wrap:anywhere}
+.campaign-delete-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px}
+.campaign-cancel-button{border:1px solid #4b5148;background:#242821;color:#c7cbbf;padding:11px 15px;font-size:14.38px;cursor:pointer;border-radius:2px}
+.campaign-delete-error{color:#ffc0b3;font-size:14.38px;line-height:1.55}
+.campaign-delete-spinner{width:16px;height:16px;flex:none;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:campaign-delete-spin .8s linear infinite}
+@keyframes campaign-delete-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.campaign-delete-spinner{animation:none}}
 @media(max-width:760px){.campaign-top-actions{align-items:flex-end;flex-direction:column}.archived-notice{align-items:flex-start;flex-direction:column}.campaign-settings-actions{grid-template-columns:1fr}}
 
 .scenes-panel{margin-top:30px}

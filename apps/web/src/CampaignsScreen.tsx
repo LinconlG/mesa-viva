@@ -10,7 +10,7 @@ import type {
   SceneSummary,
   ServerToClientEvents
 } from '@mesa-viva/protocol';
-import { api, errorMessage } from './api';
+import { api, ApiError, errorMessage } from './api';
 import { CharacterSheetDialog } from './CharacterSheetDialog';
 import { NpcTemplatesPanel } from './NpcTemplatesPanel';
 
@@ -104,6 +104,7 @@ function CampaignSettingsDialog(props: {
   onExport: () => void;
   onArchive: () => void;
   onRestore: () => void;
+  onDelete: () => void;
 }) {
   const [name, setName] = useState(props.campaign.name);
   const [summary, setSummary] = useState(props.campaign.summary);
@@ -124,8 +125,51 @@ function CampaignSettingsDialog(props: {
           : <button type="button" className="archive" disabled={props.busy} onClick={props.onArchive}>Arquivar campanha</button>}
       </div>
       <small className="settings-note">A exportação não inclui senhas, cookies nem tokens. Arquivar fecha a sala sem apagar personagens ou histórico.</small>
+      <button type="button" className="campaign-delete-button" disabled={props.busy} onClick={props.onDelete}>Excluir campanha definitivamente</button>
     </form>
   </div>;
+}
+
+function DeleteCampaignDialog(props: {
+  campaign: CampaignSummary;
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onConfirm: (confirmationName: string) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [confirmationName, setConfirmationName] = useState('');
+  const valid = confirmationName === props.campaign.name;
+
+  useEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  return <dialog ref={dialogRef} className="modal campaign-delete-modal" aria-labelledby="delete-campaign-title" aria-describedby="delete-campaign-description" aria-busy={props.busy} onCancel={event => { event.preventDefault(); if (!props.busy) props.onClose(); }} onClick={event => {
+    if (props.busy || event.target !== event.currentTarget) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) props.onClose();
+  }}>
+    <form onSubmit={event => { event.preventDefault(); if (valid && !props.busy) props.onConfirm(confirmationName); }}>
+      <button type="button" className="modal-close" aria-label="Cancelar exclusão" disabled={props.busy} onClick={props.onClose}>×</button>
+      <p className="eyebrow">Exclusão definitiva</p>
+      <h2 id="delete-campaign-title">Excluir campanha?</h2>
+      <div id="delete-campaign-description" className="campaign-delete-description">
+        <p>A campanha <strong>{props.campaign.name}</strong> e todos os seus dados serão removidos: personagens, participantes, acessos, cenas, mapas, imagens, áudios e históricos.</p>
+        <p>Os jogadores serão desconectados. Esta ação não pode ser desfeita pelo site.</p>
+        <small>Backups e exportações existentes não são apagados.</small>
+      </div>
+      <label>Para confirmar, digite <strong>{props.campaign.name}</strong><input autoFocus value={confirmationName} disabled={props.busy} onChange={event => setConfirmationName(event.target.value)} maxLength={80} autoComplete="off" spellCheck={false}/></label>
+      {props.error && <p className="campaign-delete-error" role="alert">{props.error}</p>}
+      <div className="campaign-delete-actions">
+        <button type="button" className="campaign-cancel-button" disabled={props.busy} onClick={props.onClose}>Cancelar</button>
+        <button type="submit" className="campaign-delete-button" disabled={props.busy || !valid}>{props.busy ? <><span className="campaign-delete-spinner" aria-hidden="true"/> Excluindo...</> : 'Excluir tudo'}</button>
+      </div>
+      {props.busy && <p className="settings-note" role="status">Removendo a campanha e seus dados. Aguarde a conclusão.</p>}
+    </form>
+  </dialog>;
 }
 
 function ApprovalDialog(props: {
@@ -330,6 +374,10 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
   const [connection, setConnection] = useState<ConnectionStatus>(demo ? 'demo' : 'connecting');
   const [creating, setCreating] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CampaignSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteInFlight = useRef(false);
   const [approval, setApproval] = useState<JoinRequestSummary | null>(null);
   const [name, setName] = useState('');
   const [summary, setSummary] = useState('');
@@ -426,10 +474,11 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
   }, [demo]);
 
   useEffect(() => {
-    if (demo || !effectiveId) return;
+    if (demo) return;
     let active = true;
     setApiAccess(emptyAccess(effectiveId));
     setApiAccessReady(false);
+    if (!effectiveId) { socketRef.current?.emit('admin:unwatch'); return; }
     api<Omit<AccessSnapshot, 'campaignId'>>(`/api/campaigns/${effectiveId}/access`)
       .then(result => {
         if (!active) return;
@@ -524,6 +573,41 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
       updateCampaign(result.campaign.id, result.campaign);
       setManaging(false);
     }, 'Campanha arquivada sem apagar seus dados');
+  }
+
+  async function deleteSelected(confirmationName: string) {
+    if (!deleteTarget || deleteInFlight.current || confirmationName !== deleteTarget.name) return;
+    const campaign = deleteTarget;
+    deleteInFlight.current = true;
+    setDeleting(true);
+    setBusy(true);
+    setDeleteError('');
+    try {
+      if (demo) {
+        localStorage.removeItem(`mesa-viva-scenes-${campaign.id}`);
+        setDemoAccess(current => { const next = { ...current }; delete next[campaign.id]; return next; });
+      } else {
+        try {
+          await api(`/api/campaigns/${campaign.id}`, { method: 'DELETE', body: JSON.stringify({ confirmationName }), signal: AbortSignal.timeout(60_000) });
+        } catch (error) {
+          // Another admin, or an earlier request with a lost response, may have
+          // already deleted it. Retrying must still finish the local cleanup.
+          if (!(error instanceof ApiError && error.code === 'campaign_not_found')) throw error;
+        }
+      }
+      setCampaigns(current => current.filter(item => item.id !== campaign.id));
+      setSelectedId(current => current === campaign.id ? '' : current);
+      setDeleteTarget(null);
+      setToast('Campanha e todos os seus dados excluídos');
+    } catch (error) {
+      setDeleteError(error instanceof DOMException && error.name === 'TimeoutError'
+        ? 'A confirmação demorou mais que o esperado. Tente novamente para confirmar se a campanha foi excluída.'
+        : errorMessage(error));
+    } finally {
+      deleteInFlight.current = false;
+      setDeleting(false);
+      setBusy(false);
+    }
   }
 
   function restoreSelected() {
@@ -748,7 +832,8 @@ export function CampaignsScreen({ mode }: { mode: 'live' | 'demo' }) {
 
     {creating && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setCreating(false); }}><form className="modal" onSubmit={createCampaign}><button type="button" className="modal-close" onClick={() => setCreating(false)}>×</button><p className="eyebrow">Novo mundo</p><h2>Criar campanha</h2><label>Nome da campanha<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="Ex.: Mar de Cinzas" maxLength={80}/></label><label>Resumo<textarea value={summary} onChange={event => setSummary(event.target.value)} placeholder="Uma frase para reconhecer esta aventura" maxLength={240}/></label><button className="primary-button" disabled={busy || name.trim().length < 3}>Criar e continuar <span>→</span></button></form></div>}
     {approval && <ApprovalDialog request={approval} participants={access.participants} characters={access.characters} busy={busy} onClose={() => setApproval(null)} onSubmit={options => approve(approval, options)}/>} 
-    {managing && selected && <CampaignSettingsDialog campaign={selected} busy={busy} canRestore={activeCount < 2} onClose={() => setManaging(false)} onSave={saveCampaign} onExport={exportSelected} onArchive={archiveSelected} onRestore={restoreSelected}/>} 
+    {managing && selected && <CampaignSettingsDialog campaign={selected} busy={busy} canRestore={activeCount < 2} onClose={() => setManaging(false)} onSave={saveCampaign} onExport={exportSelected} onArchive={archiveSelected} onRestore={restoreSelected} onDelete={() => { setDeleteTarget(selected); setDeleteError(''); setManaging(false); }}/>}
+    {deleteTarget && <DeleteCampaignDialog key={deleteTarget.id} campaign={deleteTarget} busy={deleting} error={deleteError} onClose={() => { if (!deleteInFlight.current) setDeleteTarget(null); }} onConfirm={confirmationName => void deleteSelected(confirmationName)}/>}
     {toast && <div className="toast"><span>✓</span>{toast}</div>}
   </div>;
 }

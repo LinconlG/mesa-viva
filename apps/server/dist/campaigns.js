@@ -89,6 +89,19 @@ export function archiveCampaign(db, campaignId) {
         throw new Error('campaign_not_found');
     return listCampaigns(db).find(campaign => campaign.id === campaignId);
 }
+export function deleteCampaign(db, campaignId, confirmationName) {
+    return transaction(db, () => {
+        const campaign = db.prepare('SELECT name FROM campaigns WHERE id=?').get(campaignId);
+        if (!campaign)
+            throw new Error('campaign_not_found');
+        if (typeof confirmationName !== 'string' || confirmationName !== campaign.name)
+            throw new Error('campaign_delete_confirmation_mismatch');
+        // Foreign keys cascade through participants/sessions, scenes and all campaign
+        // content, including the image/audio BLOBs. A failure rolls back everything.
+        db.prepare('DELETE FROM campaigns WHERE id=?').run(campaignId);
+        return { id: campaignId };
+    });
+}
 export function restoreCampaign(db, campaignId) {
     const archived = db.prepare('SELECT id FROM campaigns WHERE id=? AND archived_at IS NOT NULL').get(campaignId);
     if (!archived)

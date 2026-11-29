@@ -3,7 +3,7 @@ import fastifyStatic from '@fastify/static';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from './database.js';
-import { approveJoin, archiveCampaign, assignCharacter, claimApprovedJoin, createCampaign, createCharacter, exportCampaign, getCharacterSheet, listCampaigns, listCharacters, listJoinRequests, listParticipants, previewInvite, recoverSession, rejectJoin, requestJoin, restoreCampaign, revokeParticipant, rotateInvite, setAdminPassword, setRoomOpen, updateCampaign, updateCharacterSheet, verifyAdminPassword } from './campaigns.js';
+import { approveJoin, archiveCampaign, assignCharacter, claimApprovedJoin, createCampaign, createCharacter, deleteCampaign, exportCampaign, getCharacterSheet, listCampaigns, listCharacters, listJoinRequests, listParticipants, previewInvite, recoverSession, rejectJoin, requestJoin, restoreCampaign, revokeParticipant, rotateInvite, setAdminPassword, setRoomOpen, updateCampaign, updateCharacterSheet, verifyAdminPassword } from './campaigns.js';
 import { attachRealtime } from './realtime.js';
 import { registerDiceRoutes } from './dice.js';
 import { registerChatRoutes } from './chat.js';
@@ -25,7 +25,7 @@ const root = join(here, '../../../');
 function sendError(reply, error) {
     const code = error instanceof Error ? error.message : 'unknown_error';
     const statuses = {
-        campaign_limit: 409, campaign_not_found: 404, invite_not_found: 404, room_closed: 409,
+        campaign_limit: 409, campaign_not_found: 404, campaign_delete_confirmation_mismatch: 409, invite_not_found: 404, room_closed: 409,
         request_not_found: 404, request_unavailable: 409, participant_not_found: 404, participant_limit: 409,
         character_not_found: 404, character_access_denied: 403, invalid_campaign_name: 400, invalid_display_name: 400,
         npc_template_not_found: 404, invalid_npc_count: 400,
@@ -152,6 +152,24 @@ export async function buildApp(options = {}) {
             hub.disconnectCampaign(campaign.id);
             hub.campaignsChanged();
             return { campaign };
+        }
+        catch (error) {
+            return sendError(reply, error);
+        }
+    });
+    app.delete('/api/campaigns/:id', { preHandler: requireAdmin }, async (request, reply) => {
+        try {
+            const campaignId = request.params.id;
+            const body = request.body;
+            const clearSounds = sounds.prepareRemoval(campaignId);
+            const result = deleteCampaign(db, campaignId, body?.confirmationName);
+            voice.invalidate(campaignId);
+            chat.clear(campaignId);
+            clearSounds();
+            hub.disconnectCampaign(campaignId);
+            hub.sceneChanged(campaignId);
+            hub.campaignsChanged();
+            return result;
         }
         catch (error) {
             return sendError(reply, error);

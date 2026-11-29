@@ -50,6 +50,7 @@ const messages: Record<string, string> = {
   already_configured: 'A senha administrativa já foi configurada.',
   campaign_limit: 'O limite de duas campanhas ativas foi atingido.',
   campaign_not_found: 'Campanha não encontrada.',
+  campaign_delete_confirmation_mismatch: 'O nome informado não corresponde ao nome atual da campanha. Reabra a confirmação e confira o nome.',
   character_not_found: 'Personagem não encontrado.',
   npc_template_not_found: 'Modelo de NPC não encontrado nesta campanha.',
   invalid_npc_count: 'Escolha uma quantidade entre 1 e 20 NPCs.',

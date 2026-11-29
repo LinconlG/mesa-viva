@@ -10,6 +10,7 @@ import {
   claimApprovedJoin,
   createCampaign,
   createCharacter,
+  deleteCampaign,
   exportCampaign,
   getCharacterSheet,
   listCampaigns,
@@ -58,7 +59,7 @@ const root = join(here, '../../../');
 function sendError(reply: FastifyReply, error: unknown) {
   const code = error instanceof Error ? error.message : 'unknown_error';
   const statuses: Record<string, number> = {
-    campaign_limit: 409, campaign_not_found: 404, invite_not_found: 404, room_closed: 409,
+    campaign_limit: 409, campaign_not_found: 404, campaign_delete_confirmation_mismatch: 409, invite_not_found: 404, room_closed: 409,
     request_not_found: 404, request_unavailable: 409, participant_not_found: 404, participant_limit: 409,
     character_not_found: 404, character_access_denied: 403, invalid_campaign_name: 400, invalid_display_name: 400,
     npc_template_not_found: 404, invalid_npc_count: 400,
@@ -169,6 +170,21 @@ export async function buildApp(options: { databasePath?: string; serveStatic?: b
       hub.disconnectCampaign(campaign.id);
       hub.campaignsChanged();
       return { campaign };
+    } catch (error) { return sendError(reply, error); }
+  });
+  app.delete('/api/campaigns/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    try {
+      const campaignId = (request.params as { id: string }).id;
+      const body = request.body as { confirmationName?: unknown } | null;
+      const clearSounds = sounds.prepareRemoval(campaignId);
+      const result = deleteCampaign(db, campaignId, body?.confirmationName);
+      voice.invalidate(campaignId);
+      chat.clear(campaignId);
+      clearSounds();
+      hub.disconnectCampaign(campaignId);
+      hub.sceneChanged(campaignId);
+      hub.campaignsChanged();
+      return result;
     } catch (error) { return sendError(reply, error); }
   });
   app.post('/api/campaigns/:id/restore', { preHandler: requireAdmin }, async (request, reply) => {
