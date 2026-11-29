@@ -4,6 +4,8 @@ Mesa virtual 2D autohospedada para jogar D&D 5e com amigos. Etapas funcionais de
 
 Instalação futura: [guia de servidor](docs/servidor-producao.md). O pacote de produção é separado do uso local com `npm start`.
 
+Para atualizar uma instalação existente na Oracle a partir do Linux ou Windows, use o [deploy automatizado por SSH em Python](docs/deploy-ssh.md): `python3 scripts/deploy.py` no Linux ou `py scripts/deploy.py` no Windows. Acrescente `--status` para consultar a versão em produção. O script solicita o caminho da chave SSH.
+
 Para jogar só neste PC, mantenha `npm start`. Para aparelhos na mesma rede, veja o [modo LAN com HTTPS local](docs/rede-local.md): `lan:configure`, `lan:up` e instalação da CA nos navegadores. Ele preserva a pasta `data`; pare o backend nativo antes de usar a LAN.
 
 ## Estado atual

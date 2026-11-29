@@ -116,7 +116,9 @@ Reiniciar voz encerra as chamadas. O LiveKit tem até três minutos para encerra
 
 ## 6. Atualização e trabalho restante
 
-Antes de atualizar dados reais, tenha backup íntegro e restauração validada. A exportação administrativa por campanha já existe, mas **a rotina completa de backup/restauração ainda será o incremento 9.2**. Não trate exportação sem importação validada como recuperação comprovada.
+Para a instalação existente, há agora um [script Python de atualização por SSH para Linux e Windows](deploy-ssh.md), executado no PC com `python3 scripts/deploy.py` (Linux) ou `py scripts/deploy.py` (Windows). Ele identifica o commit, constrói uma imagem na VM, cria snapshot de dados/arquivos com o app parado e tenta recuperar a instalação anterior se a troca falhar. Acrescente `--status` para consultar a identificação da imagem em execução. O procedimento ainda precisa de validação operacional do proprietário; o script não foi executado contra a VM pelo agente.
+
+Antes de atualizar dados reais, tenha backup íntegro e restauração validada. O snapshot do deploy cobre a troca de versão; **a rotina geral de backup/restauração, com cópia fora da VM e restauração validada, continua pendente**. Não trate exportação sem importação validada como recuperação comprovada.
 
 Após essa proteção estar disponível: registre o código/`APP_IMAGE_TAG` anterior, escolha uma nova tag para a nova imagem, revise mudanças de schema, construa a nova versão e aplique `up -d app`. Preserve a imagem anterior. Reverter código sem restaurar um snapshot compatível pode ser inseguro após migrações; não prometa rollback só trocando a imagem.
 

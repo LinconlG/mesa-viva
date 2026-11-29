@@ -1,0 +1,10 @@
+Extraia os arquivos na raiz de uma copia completa do repositorio Mesa Viva.
+Revise e faca commit das alteracoes antes de publicar.
+Windows: py scripts/deploy.py
+Linux: python3 scripts/deploy.py
+Consulta sem atualizar: acrescente --status.
+O script solicita o caminho da chave .key.
+Requisitos: Python 3.9+, Git e OpenSSH no PC. Sem pacotes pip.
+Destino: ubuntu@163.176.162.140, pasta ~/mesa-viva.
+Leia docs/deploy-ssh.md para backup, erros e recuperacao.
+Apenas sintaxe verificada; deploy e restauracao ainda nao executados contra a VM.
